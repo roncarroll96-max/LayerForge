@@ -6,8 +6,14 @@ import { DEFAULT_BASE_THICKNESS } from '../core/document.js';
 
 export const FORMAT = 'layerforge-project';
 export const FORMAT_VERSION = 2;
-const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region']);
+const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region', 'text']);
 const isRing = (r) => Array.isArray(r) && r.length >= 3 && r.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+const pt = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+const validPath = (p) => (Array.isArray(p?.nodes)
+  ? p.nodes.length >= 2 && p.nodes.every((n) => pt(n?.p) && (n.i == null || pt(n.i)) && (n.o == null || pt(n.o)))
+  : Array.isArray(p?.pts) && p.pts.length >= 2 && p.pts.every(pt));
+const validText = (p) => typeof p?.text === 'string' && p.font && typeof p.font.key === 'string'
+  && Array.isArray(p.pieces) && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const validRegion = (p) => Array.isArray(p?.pieces) && p.pieces.length > 0
   && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
@@ -44,7 +50,9 @@ export function parseProject(text, fileName = 'Untitled') {
   const skipped = [];
   for (const s of data.shapes) {
     if (!s || !SHAPE_TYPES.has(s.type) || ![s.x, s.y, s.width, s.height].every(Number.isFinite)
-      || (s.type === 'region' && !validRegion(s.params))) {
+      || (s.type === 'region' && !validRegion(s.params))
+      || (s.type === 'path' && !validPath(s.params))
+      || (s.type === 'text' && !validText(s.params))) {
       skipped.push(s?.name || '(unnamed)');
       continue;
     }

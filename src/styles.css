@@ -202,6 +202,16 @@ input:focus, .palette-select:focus { outline: 1px solid var(--accent); border-co
 .name-input { font-weight: 600; }
 .field.wide { grid-template-columns: auto 1fr; }
 .field.wide .palette-select { width: 100%; font-size: 13px; }
+.text-input {
+  width: 100%; resize: vertical; min-height: 44px; margin-bottom: 6px; padding: 6px 8px;
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
+  font: inherit; font-size: 14px;
+}
+.text-input:focus { outline: none; border-color: var(--accent); }
+.wide-select { width: 100%; }
+.props-row > .palette-select { flex: 1; }
+.warn-text { color: var(--warn); }
+.mini-btn.active { border-color: var(--accent); color: var(--accent-2); }
 .btn-grid { display: grid; gap: 4px; margin-bottom: 6px; }
 .btn-grid .mini-btn { width: 100%; padding-left: 4px; padding-right: 4px; }
 .hint.small { font-size: 12px; margin: 0 0 6px; }

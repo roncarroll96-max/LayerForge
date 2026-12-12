@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe } from '../core/appState.js';
-import { worldRings, worldPieces, isClosed } from '../core/geometry.js';
+import { worldRings, worldPieces, isClosed, hasPieces } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { createTools } from './tools2d.js';
 import { createLogger } from '../core/log.js';
@@ -207,7 +207,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     for (const shape of appState.doc.shapes) {
       if (!shape.visible) continue;
       const hex = colorHex(shape.colorId);
-      if (shape.type === 'region') {
+      if (hasPieces(shape)) {
         // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
         ctx.fillStyle = hex;
         for (const pc of worldPieces(shape)) {
@@ -220,7 +220,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
         }
       }
       tracePath(shape);
-      if (shape.type === 'region') {
+      if (hasPieces(shape)) {
         ctx.strokeStyle = 'rgba(0,0,0,0.45)';
         ctx.lineWidth = 1;
         ctx.stroke();

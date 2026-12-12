@@ -14,6 +14,7 @@ export const TYPE_LABELS = {
   path: 'Path',
   line: 'Line',
   region: 'Shape',
+  text: 'Text',
   union: 'Union',
   difference: 'Difference',
   intersection: 'Intersection',

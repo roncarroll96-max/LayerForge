@@ -27,6 +27,9 @@ export const appState = {
   snap: { enabled: true, step: 1 }, // mm
   lockProportions: true,
 
+  nodeSelection: [],       // node tool: selected node indices of the selected path
+  textDefaults: null,      // last used text settings (font, size, spacing, align)
+  fontsVersion: 0,         // bumps when more fonts become available
   offset: { distance: 2, corners: 'round' },  // last used Offset settings
   preview: { status: 'idle', shapes: 0, colors: 0, triangles: 0, buildMs: 0, problems: [] },
 

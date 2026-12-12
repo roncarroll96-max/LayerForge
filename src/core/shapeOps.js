@@ -100,3 +100,10 @@ export function piecesArea(pieces) {
   const area = (r) => Math.abs(ClipperLib.Clipper.Area(toPath(r))) / (SCALE * SCALE);
   return pieces.reduce((sum, pc) => sum + area(pc.outer) - pc.holes.reduce((h, r) => h + area(r), 0), 0);
 }
+
+// Raw outlines (e.g. font glyphs) -> clean pieces, using the non-zero rule so letters keep
+// their holes whichever direction the font draws them.
+export function piecesFromRings(rings) {
+  const paths = rings.filter((r) => r.length >= 3).map(toPath);
+  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, paths));
+}

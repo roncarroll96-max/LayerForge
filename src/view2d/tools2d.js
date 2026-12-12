@@ -7,7 +7,12 @@ import {
   addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
   withGroups, beginGesture, endGesture,
 } from '../core/document.js';
-import { worldOutline, worldRings, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, isClosed, DEG } from '../core/geometry.js';
+import {
+  worldOutline, worldRings, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, pathFromWorldNodes, isClosed, DEG,
+} from '../core/geometry.js';
+import { flattenNodes } from '../core/pathNodes.js';
+import { createNodeTool } from './nodeTool.js';
+import { createText, focusTextEditor } from '../text/textCommands.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('tools2d');
@@ -20,13 +25,15 @@ const DEFAULT_SIZE = 20; // mm, used when you click without dragging
 
 export const TOOL_INFO = {
   select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; pick one in the Objects list) · drag to move · handles resize or rotate · drag on empty space to box-select' },
+  node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
   ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle' },
   polygon: { label: 'Polygon', key: 'N', hint: 'Drag to draw a polygon (Shift: even width and height) · number of sides is in the properties panel' },
   star: { label: 'Star', key: 'S', hint: 'Drag to draw a star (Shift: even width and height) · points and inner size are in the properties panel' },
   line: { label: 'Line', key: 'L', hint: 'Drag, or click two points, to draw a line (Shift: 15° steps) · Escape cancels' },
-  pen: { label: 'Pen', key: 'P', hint: 'Click to add points · click the first point or double-click to close and fill · Enter keeps it as an open line · Backspace removes the last point' },
+  text: { label: 'Text', key: 'T', hint: 'Click where the text should start, then type in the panel on the right' },
+  pen: { label: 'Pen', key: 'P', hint: 'Click for a corner, drag for a curve · click the first point or double-click to close and fill · Enter keeps it as an open line · Backspace removes the last point' },
 };
 
 const SHAPE_TOOLS = {
@@ -42,6 +49,7 @@ export function createTools(view) {
   let draw = null;   // active drawing state
   let hoverId = null;
   let cursorWorld = null;
+  const nodeTool = createNodeTool(view);
 
   const screenDist = (a, b) => {
     const [ax, ay] = view.toScreen(a), [bx, by] = view.toScreen(b);
@@ -56,8 +64,8 @@ export function createTools(view) {
     if ('tool' in patch) {
       draw = null;
       drag = null;
-      view.setCursor(state.tool === 'select' ? 'default' : 'crosshair');
-      view.setHint(TOOL_INFO[state.tool]?.hint || '');
+      view.setCursor(state.tool === 'select' || state.tool === 'node' ? 'default' : 'crosshair');
+      view.setHint(state.tool === 'node' ? nodeTool.hint() : TOOL_INFO[state.tool]?.hint || '');
       view.requestRender();
     }
   });
@@ -344,29 +352,50 @@ export function createTools(view) {
   }
 
   // ---------- pen tool ----------
+  // Click = corner point, drag = curve (pulls out smooth handles), click the first point or
+  // double-click to close, Enter = open line, Backspace = remove the last point.
   function penDown({ e, world }) {
     const p = view.snapPoint(world, e);
-    if (!draw) draw = { pts: [] };
-    if (draw.pts.length >= 3 && screenDist(p, draw.pts[0]) <= 8) { finishPen(true); return; }
-    const last = draw.pts[draw.pts.length - 1];
-    if (!last || screenDist(last, p) > 2) draw.pts.push(p);
+    if (!draw) draw = { nodes: [], dragging: null };
+    const nodes = draw.nodes;
+    if (nodes.length >= 2 && screenDist(p, nodes[0].p) <= 8) { finishPen(true); return; }
+    const last = nodes[nodes.length - 1];
+    if (!last || screenDist(last.p, p) > 2) nodes.push({ p, i: null, o: null, smooth: false });
+    draw.dragging = { index: nodes.length - 1, start: view.toScreen(p) };
     view.requestRender();
   }
 
   function penMove({ e, world }) {
     cursorWorld = view.snapPoint(world, e);
+    const dg = draw?.dragging;
+    if (dg) {
+      const [sx, sy] = view.toScreen(world);
+      if (Math.hypot(sx - dg.start[0], sy - dg.start[1]) > DRAG_START_PX) {
+        const n = draw.nodes[dg.index];
+        n.o = [...world];
+        n.i = [2 * n.p[0] - world[0], 2 * n.p[1] - world[1]];
+        n.smooth = true;
+      }
+    }
     if (draw) view.requestRender();
+  }
+
+  function penUp() {
+    if (draw) draw.dragging = null;
   }
 
   function finishPen(closed) {
     if (!draw) return;
-    const pts = draw.pts;
+    const nodes = draw.nodes;
     draw = null;
-    if (closed && pts.length >= 3) {
-      addShape({ type: 'path', ...pathFromWorldPoints(pts, true, 1), nameKind: 'path' });
+    const curved = nodes.some((n) => n.i || n.o);
+    if (closed && (nodes.length >= 3 || (nodes.length >= 2 && curved))) {
+      addShape({ type: 'path', ...pathFromWorldNodes(nodes, true, 1), nameKind: 'path' });
       setTool('select');
-    } else if (pts.length >= 2) {
-      addShape({ type: 'path', ...pathFromWorldPoints(pts, false, 1), nameKind: 'line' });
+    } else if (nodes.length >= 2) {
+      nodes[0].i = null;
+      nodes[nodes.length - 1].o = null;
+      addShape({ type: 'path', ...pathFromWorldNodes(nodes, false, 1), nameKind: 'line' });
       setTool('select');
     }
     view.requestRender();
@@ -376,14 +405,26 @@ export function createTools(view) {
   function down(ev) {
     const t = appState.tool;
     if (t === 'select') selectDown(ev);
+    else if (t === 'node') nodeTool.down(ev);
     else if (SHAPE_TOOLS[t]) shapeToolDown(t, ev);
     else if (t === 'line') lineDown(ev);
     else if (t === 'pen') penDown(ev);
+    else if (t === 'text') textDown(ev);
+  }
+
+  // ---------- text tool ----------
+  function textDown({ e, world }) {
+    const p = view.snapPoint(world, e);
+    setTool('select');
+    createText(p)
+      .then(() => focusTextEditor())
+      .catch((err) => { log.error(err); view.setHint(`Could not create text: ${err.message}`); });
   }
 
   function move(ev) {
     const t = appState.tool;
     if (t === 'select') selectMove(ev);
+    else if (t === 'node') nodeTool.move(ev);
     else if (SHAPE_TOOLS[t]) shapeToolMove(ev);
     else if (t === 'line') lineMove(ev);
     else if (t === 'pen') penMove(ev);
@@ -392,22 +433,32 @@ export function createTools(view) {
   function up(ev) {
     const t = appState.tool;
     if (t === 'select') selectUp(ev);
+    else if (t === 'node') nodeTool.up(ev);
     else if (SHAPE_TOOLS[t]) shapeToolUp(t, ev);
     else if (t === 'line') lineUp(ev);
+    else if (t === 'pen') penUp(ev);
   }
 
-  function dblclick() {
-    if (appState.tool === 'pen' && draw) finishPen(draw.pts.length >= 3);
+  function dblclick(ev) {
+    if (appState.tool === 'node') nodeTool.dblclick(ev);
+    if (appState.tool === 'select') {
+      const s = shapeAt(ev.world);
+      if (s?.type === 'text') { setSelection([s.id]); focusTextEditor(); }
+      else if (s?.type === 'path') { setSelection([s.id]); setTool('node'); }
+    }
+    if (appState.tool === 'pen' && draw) finishPen(draw.nodes.length >= 3);
   }
 
   // Returns true when the key was used by the active tool.
   function key(e) {
+    if (appState.tool === 'node' && nodeTool.key(e)) return true;
     if (appState.tool === 'pen' && draw) {
       if (e.key === 'Enter') { finishPen(false); return true; }
-      if (e.key === 'Backspace') { draw.pts.pop(); if (!draw.pts.length) draw = null; view.requestRender(); return true; }
+      if (e.key === 'Backspace') { draw.nodes.pop(); if (!draw.nodes.length) draw = null; view.requestRender(); return true; }
     }
     if (e.key === 'Escape') {
       if (draw || drag) { draw = null; drag = null; endGesture(); view.requestRender(); return true; }
+      nodeTool.cancel();
       if (appState.tool !== 'select') { setTool('select'); return true; }
       if (appState.selection.length) { setSelection([]); return true; }
     }
@@ -461,15 +512,22 @@ export function createTools(view) {
       }
     }
 
+    if (t === 'node') nodeTool.drawOverlay(ctx, strokeWorld);
     ctx.strokeStyle = ACCENT;
     if (SHAPE_TOOLS[t] && draw) strokeWorld(ctx, worldOutline(previewShape(t)), true);
     if (t === 'line' && draw) strokeWorld(ctx, [draw.a, draw.b], false);
-    if (t === 'pen' && draw?.pts.length) {
-      strokeWorld(ctx, cursorWorld ? [...draw.pts, cursorWorld] : draw.pts, false);
+    if (t === 'pen' && draw?.nodes.length) {
+      const preview = draw.dragging || !cursorWorld ? draw.nodes : [...draw.nodes, { p: cursorWorld, i: null, o: null }];
+      strokeWorld(ctx, flattenNodes(preview, false), false);
       ctx.fillStyle = ACCENT;
-      draw.pts.forEach((p, i) => {
-        const [x, y] = view.toScreen(p);
+      draw.nodes.forEach((n, i) => {
+        const [x, y] = view.toScreen(n.p);
         ctx.beginPath(); ctx.arc(x, y, i === 0 ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+        if (n.i && n.o && i === draw.nodes.length - 1) {
+          ctx.strokeStyle = 'rgba(240,138,36,0.6)';
+          strokeWorld(ctx, [n.i, n.o], false);
+          ctx.strokeStyle = ACCENT;
+        }
       });
     }
   }

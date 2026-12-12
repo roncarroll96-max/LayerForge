@@ -11,6 +11,14 @@ import {
   canBreakApart, offsetSelected, alignSelected, distributeSelected,
 } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
+import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
+import {
+  listFamilies, fontAvailable, fontRefFor, localFontsSupported, localFontsLoaded, loadInstalledFonts, loadFontFile,
+} from '../text/fonts.js';
+import {
+  canConvertToPath, convertSelectedToPath, joinSelectedLines, smoothSelectedNodes, cornerSelectedNodes,
+  deleteSelectedNodes, addNodesBetweenSelected, joinEnds, breakAtSelected,
+} from '../core/nodeCommands.js';
 import { normalizeAngle } from '../view2d/tools2d.js';
 
 const fmt = (n) => (Math.round(n * 100) / 100).toString();
@@ -20,7 +28,8 @@ export function initPropertiesPanel(body, title) {
 
   function render() {
     const shapes = selectedShapes();
-    const sig = shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none';
+    const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none')
+      + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}` : ''}`;
     if (sig !== signature || !body.contains(document.activeElement)) {
       signature = sig;
       body.replaceChildren();
@@ -171,6 +180,11 @@ export function initPropertiesPanel(body, title) {
       row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
     }
 
+    if (s.type === 'text') renderText(s);
+    if (s.type === 'path') renderNodes(s);
+    else if (canConvertToPath(s)) {
+      buttonGrid([cmdButton('Convert to path', 'Turn this shape into a path whose nodes you can edit with the node tool (A)', convertSelectedToPath)], 1);
+    }
     renderShapeTools([s]);
     renderHeight([s]);
 
@@ -196,6 +210,138 @@ export function initPropertiesPanel(body, title) {
     g.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
     g.append(...buttons);
     body.appendChild(g);
+  }
+
+  // ---------- text ----------
+  function runText(id, patch) {
+    updateText(id, patch).catch((err) => setStatus(err.message, true));
+  }
+
+  function renderText(s) {
+    const p = s.params;
+    section('Text');
+    const ta = document.createElement('textarea');
+    ta.id = 'textInput';
+    ta.className = 'text-input';
+    ta.rows = Math.min(6, Math.max(2, p.text.split('\n').length + 1));
+    ta.value = p.text;
+    ta.title = 'Type the text; Enter starts a new line';
+    let timer = null;
+    ta.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => runText(s.id, { text: ta.value }), 200);
+    });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') ta.blur(); e.stopPropagation(); });
+    body.appendChild(ta);
+
+    // Font family + style.
+    const families = listFamilies();
+    const famSel = document.createElement('select');
+    famSel.className = 'palette-select wide-select';
+    famSel.title = 'Font';
+    const groups = { builtin: 'Built-in (work everywhere)', file: 'Loaded font files', local: 'Installed on this computer' };
+    for (const [src, label] of Object.entries(groups)) {
+      const fams = families.filter((f) => f.source === src);
+      if (!fams.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = label;
+      for (const f of fams) og.appendChild(new Option(f.family, `${f.source}:${f.family}`));
+      famSel.appendChild(og);
+    }
+    const available = fontAvailable(p.font);
+    if (!available) famSel.add(new Option(`${p.font.family} (not on this computer)`, 'missing'), 0);
+    famSel.value = available ? `${p.font.source}:${p.font.family}` : 'missing';
+    const styleSel = document.createElement('select');
+    styleSel.className = 'palette-select';
+    styleSel.title = 'Style';
+    const fillStyles = () => {
+      styleSel.replaceChildren();
+      const fam = families.find((f) => `${f.source}:${f.family}` === famSel.value);
+      if (!fam) { styleSel.add(new Option(p.font.style, '')); return; }
+      for (const st of fam.styles) styleSel.add(new Option(st.style, st.key));
+      styleSel.value = fam.styles.some((st) => st.key === p.font.key) ? p.font.key : fam.styles[0].key;
+    };
+    fillStyles();
+    famSel.addEventListener('change', () => {
+      fillStyles();
+      const fam = families.find((f) => `${f.source}:${f.family}` === famSel.value);
+      if (!fam) return;
+      const want = fam.styles.find((st) => st.style === p.font.style) || fam.styles.find((st) => /^regular$/i.test(st.style)) || fam.styles[0];
+      styleSel.value = want.key;
+      runText(s.id, { font: fontRefFor(want.key) });
+    });
+    styleSel.addEventListener('change', () => { if (styleSel.value) runText(s.id, { font: fontRefFor(styleSel.value) }); });
+    row(famSel);
+    row(styleSel);
+    if (!available) {
+      const warn = document.createElement('p');
+      warn.className = 'hint small warn-text';
+      warn.textContent = 'This font isn\'t on this computer. The text keeps its shape, but pick an available font to edit it.';
+      body.appendChild(warn);
+    }
+
+    const fontBtns = [];
+    if (localFontsSupported() && !localFontsLoaded()) {
+      fontBtns.push(cmdButton('Use my installed fonts', 'List the fonts installed on this computer (your browser asks for permission the first time)', () => {
+        loadInstalledFonts().then((n) => setStatus(`${n} installed fonts available`)).catch((err) => setStatus(err.message, true));
+        return '';
+      }));
+    }
+    fontBtns.push(cmdButton('Load font file…', 'Use a .ttf, .otf or .woff font file for this session', () => {
+      const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.ttf,.otf,.woff' });
+      input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        loadFontFile(file)
+          .then((ref) => { runText(s.id, { font: ref }); setStatus(`Loaded ${ref.family} ${ref.style}`); })
+          .catch((err) => setStatus(`Could not read that font: ${err.message}`, true));
+      });
+      input.click();
+      return '';
+    }));
+    buttonGrid(fontBtns, fontBtns.length);
+
+    row(
+      numField('Size', effectiveSize(s), (v) => setEffectiveSize(s, v), { min: 0.5, max: 500, title: 'Font size in mm (the em size: capital letters are about 70% of this)' }),
+      numField('Spacing', p.letterSpacing, (v) => runText(s.id, { letterSpacing: v }), { min: -20, max: 50, title: 'Extra space between letters' }),
+    );
+    row(numField('Line gap', Math.round(p.lineSpacing * 100), (v) => runText(s.id, { lineSpacing: v / 100 }), { unit: '%', min: 50, max: 400, step: 5, title: 'Distance between lines (100% = the font\'s normal spacing)' }));
+    const alignBtns = ['left', 'center', 'right'].map((a) => {
+      const b = cmdButton(a[0].toUpperCase() + a.slice(1), `Align lines ${a}`, () => { runText(s.id, { align: a }); return ''; });
+      if (p.align === a) b.classList.add('active');
+      return b;
+    });
+    buttonGrid(alignBtns, 3);
+    buttonGrid([cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Break apart work on the letters. The text is no longer editable.', convertSelectedTextToShape)], 1);
+  }
+
+  window.addEventListener('layerforge:edit-text', () => {
+    const ta = body.querySelector('#textInput');
+    if (ta) { ta.focus(); ta.select(); }
+  });
+
+  function renderNodes(s) {
+    section('Nodes');
+    const n = appState.nodeSelection.length;
+    if (appState.tool !== 'node') {
+      buttonGrid([cmdButton('Edit nodes', 'Switch to the node tool (A) to move points and curve handles', () => { setState({ tool: 'node' }); return ''; })], 1);
+      return;
+    }
+    const info = document.createElement('p');
+    info.className = 'hint small';
+    info.textContent = n ? `${n} node${n > 1 ? 's' : ''} selected` : 'Click a node to select it; Shift+click or drag a box for more';
+    body.appendChild(info);
+    const btns = [
+      cmdButton('Smooth', 'Round the selected nodes so the curve flows through them (or double-click a node)', smoothSelectedNodes),
+      cmdButton('Corner', 'Make the selected nodes sharp corners with straight sides', cornerSelectedNodes),
+      cmdButton('Add node', 'Add a node halfway between selected neighbours (or double-click the outline)', addNodesBetweenSelected),
+      cmdButton('Delete node', 'Remove the selected nodes (Delete key)', deleteSelectedNodes),
+    ];
+    if (!s.params.closed) btns.push(cmdButton('Join ends', 'Join the two ends so the line becomes a filled shape', joinEnds));
+    else btns.push(cmdButton('Break here', 'Open the shape at the selected node, turning it into a line', breakAtSelected));
+    for (const b of btns.slice(0, 4)) b.disabled = !n;
+    if (s.params.closed) btns[4].disabled = n !== 1;
+    buttonGrid(btns);
   }
 
   function renderShapeTools(shapes) {
@@ -330,6 +476,12 @@ export function initPropertiesPanel(body, title) {
     );
     row(checkbox('Lock proportions', lock, (v) => setState({ lockProportions: v })));
 
+    const extra = [];
+    if (shapes.length === 2 && shapes.every((x) => x.type === 'path' && !x.params.closed)) {
+      extra.push(cmdButton('Join lines', 'Join the two lines into one at their nearest ends', joinSelectedLines));
+    }
+    if (shapes.some(canConvertToPath)) extra.push(cmdButton('Convert to path', 'Turn the basic shapes into editable paths', convertSelectedToPath));
+    if (extra.length) buttonGrid(extra, extra.length);
     renderShapeTools(shapes);
     renderHeight(shapes);
 
@@ -344,8 +496,9 @@ export function initPropertiesPanel(body, title) {
 
   subscribe((state, patch) => {
     if ('selection' in patch || 'docVersion' in patch || 'colorsVersion' in patch
-      || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch) {
-      if ('selection' in patch || 'lockProportions' in patch) signature = ''; // force rebuild
+      || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch
+      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch) {
+      if ('selection' in patch || 'lockProportions' in patch || 'fontsVersion' in patch) signature = ''; // force rebuild
       render();
     }
   });

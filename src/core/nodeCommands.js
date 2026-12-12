@@ -1,0 +1,180 @@
+// Node editing commands for the selected path, plus Convert to path and Join lines.
+// The node tool keeps the selected node indices in appState.nodeSelection.
+import { appState, setState } from './appState.js';
+import { selectedShapes, updateShapes, replaceShapes, newId, nextName } from './document.js';
+import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
+import {
+  localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, breakAt, closeNodes, shapeToLocalNodes,
+} from './pathNodes.js';
+
+// The single selected path, or null.
+export function editablePath() {
+  const sel = selectedShapes();
+  return sel.length === 1 && sel[0].type === 'path' ? sel[0] : null;
+}
+
+// Write edited local nodes back to the shape (its box follows the new outline).
+export function applyNodes(shape, nodes, extra = {}, options) {
+  const patch = pathPatchFromLocalNodes({ ...shape, params: { ...shape.params, ...extra } }, nodes);
+  updateShapes([shape.id], (s) => {
+    s.x = patch.x; s.y = patch.y; s.width = patch.width; s.height = patch.height;
+    s.params.nodes = patch.nodes;
+    delete s.params.pts;
+    Object.assign(s.params, extra);
+  }, options);
+}
+
+const sortedSel = () => [...appState.nodeSelection].sort((a, b) => a - b);
+
+export function smoothSelectedNodes() {
+  const s = editablePath();
+  if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  let nodes = localNodes(s);
+  for (const k of sortedSel()) nodes = smoothNode(nodes, k, !!s.params.closed);
+  applyNodes(s, nodes);
+  return '';
+}
+
+export function cornerSelectedNodes() {
+  const s = editablePath();
+  if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  let nodes = localNodes(s);
+  for (const k of sortedSel()) nodes = cornerNode(nodes, k);
+  applyNodes(s, nodes);
+  return '';
+}
+
+export function deleteSelectedNodes() {
+  const s = editablePath();
+  if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  const nodes = localNodes(s);
+  const left = nodes.length - appState.nodeSelection.length;
+  const min = s.params.closed ? 3 : 2;
+  if (left < min) return `A ${s.params.closed ? 'closed shape' : 'line'} needs at least ${min} nodes`;
+  applyNodes(s, deleteNodes(nodes, appState.nodeSelection));
+  setState({ nodeSelection: [] });
+  return '';
+}
+
+// Adds a node halfway along each segment between selected neighbours (or after a single
+// selected node).
+export function addNodesBetweenSelected() {
+  const s = editablePath();
+  if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  const closed = !!s.params.closed;
+  let nodes = localNodes(s);
+  const sel = new Set(appState.nodeSelection);
+  const n = nodes.length;
+  const segs = [];
+  for (let k = 0; k < (closed ? n : n - 1); k++) {
+    const next = (k + 1) % n;
+    if ((sel.has(k) && sel.has(next)) || (sel.size === 1 && sel.has(k))) segs.push(k);
+  }
+  if (!segs.length && sel.size === 1 && sel.has(n - 1) && !closed) segs.push(n - 2);
+  if (!segs.length) return 'Select two neighbouring nodes';
+  // Split from the end backwards so earlier indices stay valid; the j-th new node (in path
+  // order) ends up at its segment index + 1 + j.
+  const asc = [...segs].sort((a, b) => a - b);
+  for (const k of [...asc].reverse()) nodes = splitSegment(nodes, k, 0.5);
+  applyNodes(s, nodes);
+  setState({ nodeSelection: asc.map((k, j) => k + 1 + j) });
+  return '';
+}
+
+export function splitAt(shape, k, t) {
+  const nodes = splitSegment(localNodes(shape), k, t);
+  applyNodes(shape, nodes);
+  setState({ nodeSelection: [k + 1] });
+}
+
+export function toggleNodeType(shape, k) {
+  const nodes = localNodes(shape);
+  applyNodes(shape, nodes[k].smooth || nodes[k].i || nodes[k].o ? cornerNode(nodes, k) : smoothNode(nodes, k, !!shape.params.closed));
+}
+
+// Close an open path (its two end nodes join).
+export function joinEnds() {
+  const s = editablePath();
+  if (!s) return 'Select a line with the node tool first';
+  if (s.params.closed) return 'This shape is already closed';
+  const nodes = localNodes(s);
+  if (nodes.length < 2) return 'Not enough nodes to join';
+  applyNodes(s, closeNodes(nodes), { closed: true });
+  setState({ nodeSelection: [] });
+  return 'Joined the ends: the line is now a filled shape';
+}
+
+// Break a closed path open at the selected node (it becomes a line).
+export function breakAtSelected() {
+  const s = editablePath();
+  if (!s || appState.nodeSelection.length !== 1) return 'Select one node to break the shape open there';
+  if (!s.params.closed) return 'Breaking works on closed shapes; this is already a line';
+  applyNodes(s, breakAt(localNodes(s), appState.nodeSelection[0]), { closed: false, strokeWidth: s.params.strokeWidth || 1 });
+  setState({ nodeSelection: [] });
+  return 'Opened the shape: it is now a line';
+}
+
+// ---------- conversions ----------
+const CONVERTIBLE = new Set(['rect', 'ellipse', 'polygon', 'star']);
+
+export function canConvertToPath(s) {
+  return CONVERTIBLE.has(s.type) || (s.type === 'region' && s.params.pieces.length === 1 && !s.params.pieces[0].holes.length);
+}
+
+// Basic shapes (and single-piece shapes without holes) become editable paths, in place.
+export function convertSelectedToPath() {
+  const shapes = selectedShapes().filter(canConvertToPath);
+  if (!shapes.length) return 'Select a rectangle, ellipse, polygon, star or one-piece shape';
+  for (const s of shapes) {
+    const nodes = s.type === 'region'
+      ? localPieces(s)[0].outer.map((p) => ({ p, i: null, o: null, smooth: false }))
+      : shapeToLocalNodes(s, localOutline(s));
+    const patch = pathPatchFromLocalNodes({ ...s, params: { closed: true } }, nodes);
+    updateShapes([s.id], (sh) => {
+      sh.type = 'path';
+      sh.x = patch.x; sh.y = patch.y; sh.width = patch.width; sh.height = patch.height;
+      sh.params = { nodes: patch.nodes, closed: true, strokeWidth: 1 };
+    });
+  }
+  return `Converted ${shapes.length} shape(s) to paths: use the node tool (A) to edit them`;
+}
+
+// Two open lines become one, joined at their nearest ends.
+export function joinSelectedLines() {
+  const lines = selectedShapes().filter((s) => s.type === 'path' && !s.params.closed);
+  if (lines.length !== 2) return 'Select exactly two lines';
+  const world = (s) => localNodes(s).map((n) => ({
+    p: toWorld(s, n.p), i: n.i ? toWorld(s, n.i) : null, o: n.o ? toWorld(s, n.o) : null, smooth: n.smooth,
+  }));
+  const reverse = (nodes) => nodes.slice().reverse().map((n) => ({ ...n, i: n.o, o: n.i }));
+  let a = world(lines[0]), b = world(lines[1]);
+  const d = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const options = [
+    [a, b, d(a.at(-1).p, b[0].p)],
+    [a, reverse(b), d(a.at(-1).p, b.at(-1).p)],
+    [reverse(a), b, d(a[0].p, b[0].p)],
+    [reverse(a), reverse(b), d(a[0].p, b.at(-1).p)],
+  ].sort((x, y) => x[2] - y[2]);
+  [a, b] = options[0];
+  let nodes;
+  if (options[0][2] < 0.05) {
+    const joint = { ...a.at(-1), o: b[0].o };
+    nodes = [...a.slice(0, -1), joint, ...b.slice(1)];
+  } else {
+    nodes = [...a, ...b];
+  }
+  const merged = {
+    id: newId(),
+    name: nextName('line'),
+    type: 'path',
+    colorId: lines[0].colorId,
+    visible: true,
+    z: lines[0].z || 0,
+    thickness: lines[0].thickness,
+    restsOn: lines[0].restsOn,
+    groupId: null,
+    ...pathFromWorldNodes(nodes, false, lines[0].params.strokeWidth || 1),
+  };
+  replaceShapes(lines.map((s) => s.id), [merged]);
+  return `Joined into ${merged.name}`;
+}

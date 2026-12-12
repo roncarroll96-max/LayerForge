@@ -5,7 +5,8 @@ import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
-import { localOutline, localPieces, worldOutline, isClosed, bboxOfPoints } from '../core/geometry.js';
+import { localOutline, localPieces, worldOutline, isClosed, bboxOfPoints, hasPieces } from '../core/geometry.js';
+import { shapePieces } from '../core/shapeOps.js';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
 const EPS = 1e-4;
@@ -38,25 +39,24 @@ function polyDrawing(pts) {
   return pen.close();
 }
 
-// An open line becomes a printable outline: one slot per segment with round ends, merged.
-function strokeDrawing(pts, width) {
-  const r = Math.max(width, 0.05) / 2;
-  let result = null;
-  const add = (d) => { result = result ? result.fuse(d) : d; };
-  for (let i = 0; i < pts.length - 1; i++) {
-    const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
-    const len = Math.hypot(bx - ax, by - ay);
-    if (len <= EPS) continue;
-    const nx = (-(by - ay) / len) * r, ny = ((bx - ax) / len) * r;
-    add(polyDrawing([[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]]));
+// Pieces (outer + holes) as one drawing.
+function piecesDrawing(pieces) {
+  let d = null;
+  for (const pc of pieces) {
+    if (crossesItself(pc.outer)) throw new Error('an outline crosses itself');
+    let piece = polyDrawing(pc.outer);
+    for (const hole of pc.holes) piece = piece.cut(polyDrawing(hole));
+    d = d ? d.fuse(piece) : piece;
   }
-  for (const [x, y] of pts) add(drawCircle(r).translate([x, y]));
-  if (!result) throw new Error('line has no length');
-  return result;
+  if (!d) throw new Error('it has no outline');
+  return d;
 }
 
 function shapeDrawing(s) {
   const { width: w, height: h, params: p } = s;
+  // An open line: its printed area (line width, round ends), already in world position.
+  if (!isClosed(s)) return piecesDrawing(shapePieces(s));
+  if (s.type === 'text' && !(p.pieces || []).length) throw new Error('it has no text');
   let d;
   if (s.type === 'rect') {
     const r = Math.min(p.cornerRadius || 0, w / 2 - 0.001, h / 2 - 0.001);
@@ -65,21 +65,12 @@ function shapeDrawing(s) {
     if (Math.abs(w - h) < 1e-6) d = drawCircle(w / 2);
     else if (w > h) d = drawEllipse(w / 2, h / 2);
     else d = drawEllipse(h / 2, w / 2).rotate(90, [0, 0]);
-  } else if (s.type === 'region') {
-    // Each piece: outer outline minus its holes; pieces are then merged.
-    for (const pc of localPieces(s)) {
-      if (crossesItself(pc.outer)) throw new Error('an outline crosses itself');
-      let piece = polyDrawing(pc.outer);
-      for (const hole of pc.holes) piece = piece.cut(polyDrawing(hole));
-      d = d ? d.fuse(piece) : piece;
-    }
-    if (!d) throw new Error('it has no outline');
-  } else if (isClosed(s)) {
+  } else if (hasPieces(s)) {
+    d = piecesDrawing(localPieces(s));
+  } else {
     const pts = localOutline(s);
     if (crossesItself(pts)) throw new Error('its outline crosses itself; move a point so the edges no longer cross');
     d = polyDrawing(pts);
-  } else {
-    d = strokeDrawing(localOutline(s), p.strokeWidth || 1);
   }
   if (s.rotation) d = d.rotate(s.rotation, [0, 0]);
   return d.translate([s.x, s.y]);

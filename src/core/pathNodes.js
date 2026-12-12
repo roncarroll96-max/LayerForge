@@ -1,0 +1,232 @@
+// Curved paths. A path is a list of nodes; each node is a point with optional curve handles:
+//   { p: [x, y], i: [x, y] | null (handle towards the previous node), o: [x, y] | null, smooth }
+// In a shape's params the coordinates are normalised to its box ([-0.5, 0.5], like other paths);
+// tools work on "local" nodes in mm (centred on the shape, before rotation).
+
+const SEG_MM = 0.4;   // curves are flattened into straight pieces about this long
+const KAPPA = 0.5522847498; // handle length for a quarter circle
+
+const cloneNode = (n) => ({ p: [...n.p], i: n.i ? [...n.i] : null, o: n.o ? [...n.o] : null, smooth: !!n.smooth });
+
+// Normalised nodes of a path shape (older files store plain points).
+export function pathNodes(shape) {
+  const p = shape.params;
+  if (Array.isArray(p.nodes)) return p.nodes;
+  return (p.pts || []).map((pt) => ({ p: pt, i: null, o: null, smooth: false }));
+}
+
+const scaleNode = (n, sx, sy) => ({
+  p: [n.p[0] * sx, n.p[1] * sy],
+  i: n.i ? [n.i[0] * sx, n.i[1] * sy] : null,
+  o: n.o ? [n.o[0] * sx, n.o[1] * sy] : null,
+  smooth: !!n.smooth,
+});
+
+export function localNodes(shape) {
+  return pathNodes(shape).map((n) => scaleNode(n, shape.width, shape.height));
+}
+
+// ---------- flattening ----------
+function cubicPoints(p0, c1, c2, p3, out) {
+  const len = Math.hypot(c1[0] - p0[0], c1[1] - p0[1]) + Math.hypot(c2[0] - c1[0], c2[1] - c1[1]) + Math.hypot(p3[0] - c2[0], p3[1] - c2[1]);
+  const n = Math.max(4, Math.min(64, Math.ceil(len / SEG_MM)));
+  for (let k = 1; k <= n; k++) {
+    const t = k / n, u = 1 - t;
+    const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+    out.push([a * p0[0] + b * c1[0] + c * c2[0] + d * p3[0], a * p0[1] + b * c1[1] + c * c2[1] + d * p3[1]]);
+  }
+}
+
+export const isCurve = (a, b) => !!(a.o || b.i);
+
+// Points along the path (local mm). A closed path doesn't repeat its first point.
+export function flattenNodes(nodes, closed) {
+  if (!nodes.length) return [];
+  const out = [[...nodes[0].p]];
+  const count = closed ? nodes.length : nodes.length - 1;
+  for (let k = 0; k < count; k++) {
+    const a = nodes[k], b = nodes[(k + 1) % nodes.length];
+    if (isCurve(a, b)) cubicPoints(a.p, a.o || a.p, b.i || b.p, b.p, out);
+    else out.push([...b.p]);
+  }
+  if (closed && out.length > 1) out.pop();
+  return out;
+}
+
+// Point on segment k at t (0..1).
+export function segmentPoint(nodes, k, t) {
+  const a = nodes[k], b = nodes[(k + 1) % nodes.length];
+  if (!isCurve(a, b)) return [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t];
+  const c1 = a.o || a.p, c2 = b.i || b.p, u = 1 - t;
+  const f = (i) => u * u * u * a.p[i] + 3 * u * u * t * c1[i] + 3 * u * t * t * c2[i] + t * t * t * b.p[i];
+  return [f(0), f(1)];
+}
+
+// Nearest segment and t to a point (local mm): { k, t, dist }.
+export function nearestOnPath(nodes, closed, pt) {
+  let best = { k: -1, t: 0, dist: Infinity };
+  const count = closed ? nodes.length : nodes.length - 1;
+  for (let k = 0; k < count; k++) {
+    const steps = isCurve(nodes[k], nodes[(k + 1) % nodes.length]) ? 48 : 1;
+    let prev = segmentPoint(nodes, k, 0);
+    for (let s = 1; s <= steps; s++) {
+      const cur = segmentPoint(nodes, k, s / steps);
+      const dx = cur[0] - prev[0], dy = cur[1] - prev[1];
+      const l2 = dx * dx + dy * dy;
+      const q = l2 ? Math.max(0, Math.min(1, ((pt[0] - prev[0]) * dx + (pt[1] - prev[1]) * dy) / l2)) : 0;
+      const d = Math.hypot(pt[0] - (prev[0] + q * dx), pt[1] - (prev[1] + q * dy));
+      if (d < best.dist) best = { k, t: (s - 1 + q) / steps, dist: d };
+      prev = cur;
+    }
+  }
+  return best;
+}
+
+// ---------- edits (all on local nodes, return new arrays) ----------
+const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+// Insert a node on segment k at t, keeping the curve's shape (de Casteljau split).
+export function splitSegment(nodes, k, t) {
+  const out = nodes.map(cloneNode);
+  const a = out[k], bi = (k + 1) % out.length, b = out[bi];
+  let node;
+  if (!isCurve(a, b)) {
+    node = { p: lerp(a.p, b.p, t), i: null, o: null, smooth: false };
+  } else {
+    const p0 = a.p, c1 = a.o || a.p, c2 = b.i || b.p, p3 = b.p;
+    const q0 = lerp(p0, c1, t), q1 = lerp(c1, c2, t), q2 = lerp(c2, p3, t);
+    const r0 = lerp(q0, q1, t), r1 = lerp(q1, q2, t);
+    const m = lerp(r0, r1, t);
+    a.o = q0; b.i = q2;
+    node = { p: m, i: r0, o: r1, smooth: true };
+  }
+  out.splice(k + 1, 0, node);
+  return out;
+}
+
+// Smooth: handles in line with the neighbours, a third of the way to each.
+export function smoothNode(nodes, idx, closed) {
+  const out = nodes.map(cloneNode);
+  const n = out[idx];
+  const prev = idx > 0 ? out[idx - 1] : closed ? out[out.length - 1] : null;
+  const next = idx < out.length - 1 ? out[idx + 1] : closed ? out[0] : null;
+  const from = prev ? prev.p : n.p, to = next ? next.p : n.p;
+  let tx = to[0] - from[0], ty = to[1] - from[1];
+  const tl = Math.hypot(tx, ty) || 1;
+  tx /= tl; ty /= tl;
+  const lp = prev ? Math.hypot(n.p[0] - prev.p[0], n.p[1] - prev.p[1]) / 3 : 0;
+  const ln = next ? Math.hypot(next.p[0] - n.p[0], next.p[1] - n.p[1]) / 3 : 0;
+  n.i = prev ? [n.p[0] - tx * lp, n.p[1] - ty * lp] : null;
+  n.o = next ? [n.p[0] + tx * ln, n.p[1] + ty * ln] : null;
+  n.smooth = true;
+  return out;
+}
+
+export function cornerNode(nodes, idx) {
+  const out = nodes.map(cloneNode);
+  Object.assign(out[idx], { i: null, o: null, smooth: false });
+  return out;
+}
+
+// Move a handle; a smooth node keeps its other handle in line (same length as before).
+export function moveHandle(nodes, idx, which, pos) {
+  const out = nodes.map(cloneNode);
+  const n = out[idx];
+  n[which] = [...pos];
+  const other = which === 'i' ? 'o' : 'i';
+  if (n.smooth && n[other]) {
+    const len = Math.hypot(n[other][0] - n.p[0], n[other][1] - n.p[1]);
+    const dx = n.p[0] - pos[0], dy = n.p[1] - pos[1];
+    const d = Math.hypot(dx, dy) || 1;
+    n[other] = [n.p[0] + (dx / d) * len, n.p[1] + (dy / d) * len];
+  }
+  return out;
+}
+
+export function moveNodes(nodes, indices, dx, dy) {
+  const out = nodes.map(cloneNode);
+  for (const k of indices) {
+    const n = out[k];
+    n.p = [n.p[0] + dx, n.p[1] + dy];
+    if (n.i) n.i = [n.i[0] + dx, n.i[1] + dy];
+    if (n.o) n.o = [n.o[0] + dx, n.o[1] + dy];
+  }
+  return out;
+}
+
+export function deleteNodes(nodes, indices) {
+  const drop = new Set(indices);
+  return nodes.filter((_, k) => !drop.has(k)).map(cloneNode);
+}
+
+// Open a closed path at node idx: the path now starts and ends there.
+export function breakAt(nodes, idx) {
+  const rot = [...nodes.slice(idx), ...nodes.slice(0, idx)].map(cloneNode);
+  const end = cloneNode(rot[0]);
+  rot[0].i = null;
+  end.o = null;
+  return [...rot, end];
+}
+
+// Close an open path; if its ends meet, they become one node.
+export function closeNodes(nodes) {
+  const out = nodes.map(cloneNode);
+  const a = out[0], b = out[out.length - 1];
+  if (out.length > 2 && Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]) < 0.05) {
+    a.i = b.i;
+    out.pop();
+  }
+  return out;
+}
+
+// ---------- conversions ----------
+// Box-filling outlines of the basic shapes as nodes (local mm), with true curves for ellipses
+// and rounded corners.
+export function shapeToLocalNodes(shape, polygonPoints) {
+  const w = shape.width, h = shape.height, hw = w / 2, hh = h / 2;
+  const corner = (p) => ({ p, i: null, o: null, smooth: false });
+  if (shape.type === 'ellipse') {
+    const kx = hw * KAPPA, ky = hh * KAPPA;
+    return [
+      { p: [hw, 0], i: [hw, -ky], o: [hw, ky], smooth: true },
+      { p: [0, hh], i: [kx, hh], o: [-kx, hh], smooth: true },
+      { p: [-hw, 0], i: [-hw, ky], o: [-hw, -ky], smooth: true },
+      { p: [0, -hh], i: [-kx, -hh], o: [kx, -hh], smooth: true },
+    ];
+  }
+  if (shape.type === 'rect') {
+    const r = Math.max(0, Math.min(shape.params.cornerRadius || 0, hw, hh));
+    if (r < 0.01) return [[hw, hh], [-hw, hh], [-hw, -hh], [hw, -hh]].map(corner);
+    const k = r * KAPPA;
+    return [
+      { p: [hw, hh - r], i: null, o: [hw, hh - r + k], smooth: false },
+      { p: [hw - r, hh], i: [hw - r + k, hh], o: null, smooth: false },
+      { p: [-hw + r, hh], i: null, o: [-hw + r - k, hh], smooth: false },
+      { p: [-hw, hh - r], i: [-hw, hh - r + k], o: null, smooth: false },
+      { p: [-hw, -hh + r], i: null, o: [-hw, -hh + r - k], smooth: false },
+      { p: [-hw + r, -hh], i: [-hw + r - k, -hh], o: null, smooth: false },
+      { p: [hw - r, -hh], i: null, o: [hw - r + k, -hh], smooth: false },
+      { p: [hw, -hh + r], i: [hw, -hh + r - k], o: null, smooth: false },
+    ];
+  }
+  return polygonPoints.map(corner);
+}
+
+// Normalise local nodes (mm) into box-relative params; the box is the flattened outline's
+// bounds. Returns { cx, cy (local offset of the new centre), width, height, nodes }.
+export function normalizeNodes(nodes, closed) {
+  const pts = flattenNodes(nodes, closed);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const width = maxX - minX, height = maxY - minY;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const nx = (v) => (width ? (v - cx) / width : 0), ny = (v) => (height ? (v - cy) / height : 0);
+  const norm = (q) => (q ? [nx(q[0]), ny(q[1])] : null);
+  return {
+    cx, cy, width, height,
+    nodes: nodes.map((n) => ({ p: norm(n.p), i: norm(n.i), o: norm(n.o), smooth: !!n.smooth })),
+  };
+}

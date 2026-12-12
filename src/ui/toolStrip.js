@@ -11,6 +11,8 @@ const ICONS = {
   star: '<path d="M12 3.5l2.5 5.6 6 .6-4.5 4 1.3 6-5.3-3.1-5.3 3.1 1.3-6-4.5-4 6-.6z"/>',
   line: '<path d="M5 19L19 5"/>',
   pen: '<path d="M4 18l5-11 6 4 5-6"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="7" r="1.6"/><circle cx="15" cy="11" r="1.6"/><circle cx="20" cy="5" r="1.6"/>',
+  node: '<path d="M5 18C7 8 17 16 19 6"/><rect x="3" y="16" width="4" height="4"/><rect x="17" y="4" width="4" height="4"/><path d="M11.5 11.5l5.5 1.5"/><circle cx="17" cy="13" r="1.4"/>',
+  text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   snap: '<path d="M4 4h16v16H4zM4 12h16M12 4v16"/>',
 };
@@ -18,7 +20,7 @@ const ICONS = {
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 export function initToolStrip(container, { onFit }) {
-  const order = ['select', 'rect', 'rounded', 'ellipse', 'polygon', 'star', 'line', 'pen'];
+  const order = ['select', 'node', 'rect', 'rounded', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text'];
   const buttons = {};
   for (const name of order) {
     const info = TOOL_INFO[name];

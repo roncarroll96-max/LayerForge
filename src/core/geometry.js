@@ -2,7 +2,12 @@
 // counter-clockwise. Every shape is centred on (x, y) and its local outline exactly fills
 // width × height before rotation, so typed sizes always match what you see.
 
+import { localNodes, flattenNodes, normalizeNodes } from './pathNodes.js';
+
 export const DEG = Math.PI / 180;
+
+// Shapes whose outline is stored as pieces (outer ring + holes): boolean results and text.
+export const hasPieces = (shape) => shape.type === 'region' || shape.type === 'text';
 
 export function isClosed(shape) {
   return shape.type !== 'path' || !!shape.params.closed;
@@ -23,8 +28,9 @@ export function localOutline(shape) {
     }
     case 'polygon': return fitToBox(regularPolygon(p.sides), w, h);
     case 'star': return fitToBox(starPoints(p.points, p.innerRatio), w, h);
-    case 'path': return p.pts.map(([u, v]) => [u * w, v * h]);
-    case 'region': return localRings(shape).flat();
+    case 'path': return flattenNodes(localNodes(shape), !!p.closed);
+    case 'region':
+    case 'text': return localRings(shape).flat();
     default: return [];
   }
 }
@@ -34,7 +40,7 @@ export function localOutline(shape) {
 export function localPieces(shape) {
   const { width: w, height: h } = shape;
   const scale = (ring) => ring.map(([u, v]) => [u * w, v * h]);
-  if (shape.type === 'region') {
+  if (hasPieces(shape)) {
     return (shape.params.pieces || []).map((pc) => ({ outer: scale(pc.outer), holes: (pc.holes || []).map(scale) }));
   }
   return [{ outer: localOutline(shape), holes: [] }];
@@ -46,7 +52,7 @@ export function localRings(shape) {
 
 // Closed rings in world coordinates (for open lines: the centre line, one ring).
 export function worldRings(shape) {
-  if (shape.type !== 'region') return [worldOutline(shape)];
+  if (!hasPieces(shape)) return [worldOutline(shape)];
   return localRings(shape).map((ring) => ring.map((p) => toWorld(shape, p)));
 }
 
@@ -95,7 +101,7 @@ export function shapesBBox(shapes) {
 export function hitTest(shape, pt, tolMm) {
   const pts = worldOutline(shape);
   if (pts.length < 2) return false;
-  if (shape.type === 'region') {
+  if (hasPieces(shape)) {
     for (const pc of worldPieces(shape)) {
       if (pointInPolygon(pt, pc.outer) && !pc.holes.some((hole) => pointInPolygon(pt, hole))) return true;
       if ([pc.outer, ...pc.holes].some((r) => distanceToPolyline(pt, r, true) <= tolMm)) return true;
@@ -109,13 +115,21 @@ export function hitTest(shape, pt, tolMm) {
   return distanceToPolyline(pt, pts, false) <= Math.max(tolMm, (shape.params.strokeWidth || 0) / 2);
 }
 
-// Build path params from world points: returns { x, y, width, height, params.pts } (rotation 0).
+// Build path params from world-space nodes: { x, y, width, height, rotation: 0, params.nodes }.
+export function pathFromWorldNodes(worldNodes, closed, strokeWidth) {
+  const n = normalizeNodes(worldNodes, closed);
+  return { x: n.cx, y: n.cy, width: n.width, height: n.height, rotation: 0, params: { nodes: n.nodes, closed, strokeWidth } };
+}
+
 export function pathFromWorldPoints(worldPts, closed, strokeWidth) {
-  const b = bboxOfPoints(worldPts);
-  const width = b.maxX - b.minX, height = b.maxY - b.minY;
-  const x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2;
-  const pts = worldPts.map(([px, py]) => [width ? (px - x) / width : 0, height ? (py - y) / height : 0]);
-  return { x, y, width, height, rotation: 0, params: { pts, closed, strokeWidth } };
+  return pathFromWorldNodes(worldPts.map((p) => ({ p, i: null, o: null, smooth: false })), closed, strokeWidth);
+}
+
+// New path box after its local nodes (mm, in the shape's current frame) were edited.
+export function pathPatchFromLocalNodes(shape, nodes) {
+  const n = normalizeNodes(nodes, !!shape.params.closed);
+  const [x, y] = toWorld(shape, [n.cx, n.cy]);
+  return { x, y, width: n.width, height: n.height, nodes: n.nodes };
 }
 
 // Build region params from world-space pieces: { x, y, width, height, rotation: 0, params.pieces }.

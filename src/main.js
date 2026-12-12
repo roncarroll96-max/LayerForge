@@ -1,6 +1,6 @@
 // LayerForge entry point: builds the shell, views and panels, then starts the CAD engine.
 import { appState, setState, subscribe } from './core/appState.js';
-import { undo, redo, canUndo, canRedo, setSelection } from './core/document.js';
+import { undo, redo, canUndo, canRedo, setSelection, newDocument, replaceDocument } from './core/document.js';
 import { createLogger } from './core/log.js';
 import { initShell, setStatus, setHint, setEngineStatus, setCursorPos } from './ui/shell.js';
 import { createCanvas2D } from './view2d/canvas2d.js';
@@ -15,6 +15,7 @@ import { initKeyboard } from './ui/keyboard.js';
 import { export3MF } from './ui/exportFlow.js';
 import { createPreviewBuilder } from './cad/modelBuilder.js';
 import { cad } from './cad/cadClient.js';
+import { restoreInstalledFonts } from './text/fonts.js';
 
 const log = createLogger('main');
 
@@ -27,6 +28,8 @@ initObjectsPanel(document.getElementById('objectsList'), document.getElementById
 initPaletteBar();
 const fileCommands = initFileMenu({ setStatus });
 initKeyboard({ fileCommands, view2d });
+
+restoreInstalledFonts(); // no prompt: only if permission was given before
 
 const viewport = createViewport(document.getElementById('viewport3d'), appState.plate);
 for (const b of document.querySelectorAll('[data-view3d]')) b.addEventListener('click', () => viewport.setView(b.dataset.view3d));
@@ -93,7 +96,7 @@ document.getElementById('btnExport').addEventListener('click', runExport);
 document.getElementById('btnExport2').addEventListener('click', runExport);
 
 // Development-only handle for testing from the browser console; not included in built versions.
-if (import.meta.env.DEV) window.layerforge = { appState, view2d, export3MF, cad };
+if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, export3MF, cad };
 
 // ---------- CAD engine ----------
 cad.init()
