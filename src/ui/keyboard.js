@@ -1,0 +1,44 @@
+// Global keyboard shortcuts. Every shortcut here is also named in a tooltip or the properties panel.
+import { appState, setState } from '../core/appState.js';
+import {
+  deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
+} from '../core/document.js';
+import { TOOL_INFO } from '../view2d/tools2d.js';
+import { isTyping } from '../view2d/canvas2d.js';
+
+export function initKeyboard({ fileCommands, view2d }) {
+  const toolByKey = Object.fromEntries(Object.entries(TOOL_INFO).map(([name, info]) => [info.key.toLowerCase(), name]));
+
+  window.addEventListener('keydown', (e) => {
+    if (isTyping(e) || document.querySelector('dialog[open]')) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+
+    // File shortcuts work in every mode.
+    if (ctrl && k === 's') { e.preventDefault(); e.shiftKey ? fileCommands.saveAs() : fileCommands.save(); return; }
+    if (ctrl && k === 'o') { e.preventDefault(); fileCommands.open(); return; }
+
+    if (appState.mode !== 'design2d') return;
+    if (view2d.tools.key(e)) { e.preventDefault(); return; }
+
+    if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }
+    if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    if (ctrl) return;
+
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
+    if (e.key === 'PageUp') { e.preventDefault(); reorderSelected(1); return; }
+    if (e.key === 'PageDown') { e.preventDefault(); reorderSelected(-1); return; }
+    if (e.key === 'Home') { e.preventDefault(); view2d.fitPlate(); return; }
+    if (e.key === '#') { setState({ snap: { ...appState.snap, enabled: !appState.snap.enabled } }); return; }
+
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+    if (arrows[e.key] && appState.selection.length) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      moveSelectedBy(arrows[e.key][0] * step, arrows[e.key][1] * step);
+      return;
+    }
+
+    if (!e.altKey && !e.shiftKey && toolByKey[k]) { setState({ tool: toolByKey[k] }); }
+  });
+}

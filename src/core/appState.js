@@ -1,17 +1,33 @@
 // The single source of truth for the running app. Modules read from it and change it only
-// through setState(), so anything that cares can subscribe to changes.
+// through setState() (or the document helpers that call it), so subscribers hear every change.
 import pkg from '../../package.json';
+
+export function blankDocument() {
+  return {
+    name: 'Untitled',
+    shapes: [],          // bottom-most first
+    embeddedColors: {},  // custom colors carried inside an opened project file
+    fileHandle: null,    // where Save writes (File System Access API), if known
+    dirty: false,
+  };
+}
 
 export const appState = {
   version: pkg.version,
-  mode: 'view3d',          // 'design2d' | 'revolve' | 'view3d'
-  plate: { width: 256, depth: 256 }, // mm (spec default, changeable later)
-  engine: {
-    status: 'loading',     // 'loading' | 'ready' | 'error'
-    loadMs: null,
-    error: null,
-  },
-  currentFilament: null,   // id of the selected palette color
+  mode: 'design2d',        // 'design2d' | 'revolve' | 'view3d'
+  plate: { width: 256, depth: 256 }, // mm
+  engine: { status: 'loading', loadMs: null, error: null },
+
+  doc: blankDocument(),
+  docVersion: 0,           // bumps on every document change
+  selection: [],           // selected shape ids
+  tool: 'select',
+  snap: { enabled: true, step: 1 }, // mm
+  lockProportions: true,
+
+  currentFilament: 'orange',
+  activePalette: 'inland-pla',
+  colorsVersion: 0,        // bumps when custom colors change
 };
 
 const listeners = new Set();

@@ -1,0 +1,155 @@
+// Shape geometry in millimetres. World Y points up (like a printer bed); rotation is in degrees,
+// counter-clockwise. Every shape is centred on (x, y) and its local outline exactly fills
+// width × height before rotation, so typed sizes always match what you see.
+
+export const DEG = Math.PI / 180;
+
+export function isClosed(shape) {
+  return shape.type !== 'path' || !!shape.params.closed;
+}
+
+// Outline in local coordinates (centred, unrotated).
+export function localOutline(shape) {
+  const { width: w, height: h, params: p } = shape;
+  switch (shape.type) {
+    case 'rect': return roundedRect(w, h, p.cornerRadius || 0);
+    case 'ellipse': {
+      const pts = [];
+      for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        pts.push([(w / 2) * Math.cos(a), (h / 2) * Math.sin(a)]);
+      }
+      return pts;
+    }
+    case 'polygon': return fitToBox(regularPolygon(p.sides), w, h);
+    case 'star': return fitToBox(starPoints(p.points, p.innerRatio), w, h);
+    case 'path': return p.pts.map(([u, v]) => [u * w, v * h]);
+    default: return [];
+  }
+}
+
+export function toWorld(shape, [lx, ly]) {
+  const a = shape.rotation * DEG, c = Math.cos(a), s = Math.sin(a);
+  return [shape.x + lx * c - ly * s, shape.y + lx * s + ly * c];
+}
+
+export function toLocal(shape, [wx, wy]) {
+  const a = -shape.rotation * DEG, c = Math.cos(a), s = Math.sin(a);
+  const dx = wx - shape.x, dy = wy - shape.y;
+  return [dx * c - dy * s, dx * s + dy * c];
+}
+
+export function worldOutline(shape) {
+  return localOutline(shape).map((p) => toWorld(shape, p));
+}
+
+export function bboxOfPoints(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+// Axis-aligned world box around one or more shapes (open lines include half their width).
+export function shapesBBox(shapes) {
+  const all = [];
+  for (const s of shapes) {
+    const pts = worldOutline(s);
+    const pad = isClosed(s) ? 0 : (s.params.strokeWidth || 0) / 2;
+    for (const [x, y] of pts) all.push([x - pad, y - pad], [x + pad, y + pad]);
+  }
+  return all.length ? bboxOfPoints(all) : null;
+}
+
+export function hitTest(shape, pt, tolMm) {
+  const pts = worldOutline(shape);
+  if (pts.length < 2) return false;
+  if (isClosed(shape)) {
+    if (pointInPolygon(pt, pts)) return true;
+    return distanceToPolyline(pt, pts, true) <= tolMm;
+  }
+  return distanceToPolyline(pt, pts, false) <= Math.max(tolMm, (shape.params.strokeWidth || 0) / 2);
+}
+
+// Build path params from world points: returns { x, y, width, height, params.pts } (rotation 0).
+export function pathFromWorldPoints(worldPts, closed, strokeWidth) {
+  const b = bboxOfPoints(worldPts);
+  const width = b.maxX - b.minX, height = b.maxY - b.minY;
+  const x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2;
+  const pts = worldPts.map(([px, py]) => [width ? (px - x) / width : 0, height ? (py - y) / height : 0]);
+  return { x, y, width, height, rotation: 0, params: { pts, closed, strokeWidth } };
+}
+
+// ---------- helpers ----------
+
+function roundedRect(w, h, r) {
+  const hw = w / 2, hh = h / 2;
+  r = Math.max(0, Math.min(r, hw, hh));
+  if (r <= 0) return [[hw, hh], [-hw, hh], [-hw, -hh], [hw, -hh]];
+  const pts = [];
+  const corners = [[hw - r, hh - r, 0], [-hw + r, hh - r, 90], [-hw + r, -hh + r, 180], [hw - r, -hh + r, 270]];
+  for (const [cx, cy, start] of corners) {
+    for (let i = 0; i <= 12; i++) {
+      const a = (start + (i / 12) * 90) * DEG;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  }
+  return pts;
+}
+
+function regularPolygon(n) {
+  n = Math.max(3, Math.round(n));
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (90 + (i * 360) / n) * DEG;
+    pts.push([Math.cos(a), Math.sin(a)]);
+  }
+  return pts;
+}
+
+function starPoints(n, inner) {
+  n = Math.max(3, Math.round(n));
+  const pts = [];
+  for (let i = 0; i < n * 2; i++) {
+    const a = (90 + (i * 180) / n) * DEG;
+    const r = i % 2 === 0 ? 1 : inner;
+    pts.push([r * Math.cos(a), r * Math.sin(a)]);
+  }
+  return pts;
+}
+
+function fitToBox(pts, w, h) {
+  const b = bboxOfPoints(pts);
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  const sx = b.maxX - b.minX ? w / (b.maxX - b.minX) : 0;
+  const sy = b.maxY - b.minY ? h / (b.maxY - b.minY) : 0;
+  return pts.map(([x, y]) => [(x - cx) * sx, (y - cy) * sy]);
+}
+
+function pointInPolygon([x, y], pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function distanceToPolyline(p, pts, closed) {
+  let best = Infinity;
+  const n = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < n; i++) {
+    best = Math.min(best, distToSegment(p, pts[i], pts[(i + 1) % pts.length]));
+  }
+  return best;
+}
+
+function distToSegment([px, py], [ax, ay], [bx, by]) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}

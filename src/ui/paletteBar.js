@@ -1,0 +1,65 @@
+// Bottom color bar. Clicking a color sets the color for new shapes and recolors the selection.
+import { appState, setState, subscribe } from '../core/appState.js';
+import { updateShapes } from '../core/document.js';
+import { PALETTES } from '../core/palettes.js';
+import { customColors, addCustomColor, removeCustomColor } from '../core/colors.js';
+
+export function initPaletteBar() {
+  const select = document.getElementById('paletteSelect');
+  const box = document.getElementById('swatches');
+  const customBox = document.getElementById('customSwatches');
+  const addBtn = document.getElementById('btnAddColor');
+  const dialog = document.getElementById('colorDialog');
+  const form = document.getElementById('colorForm');
+  const nameInput = document.getElementById('colorName');
+  const hexInput = document.getElementById('colorHex');
+
+  for (const p of PALETTES) select.add(new Option(p.name, p.id));
+  select.value = appState.activePalette;
+  select.addEventListener('change', () => setState({ activePalette: select.value }));
+
+  function pick(colorId) {
+    setState({ currentFilament: colorId });
+    if (appState.selection.length) updateShapes(appState.selection, (s) => { s.colorId = colorId; });
+  }
+
+  function swatch(color, brand, removable) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch';
+    b.style.background = color.hex;
+    b.title = `${brand} · ${color.name} · recolors the selected shapes and is used for new shapes${removable ? ' · right-click to remove' : ''}`;
+    b.classList.toggle('current', appState.currentFilament === color.id);
+    b.addEventListener('click', () => pick(color.id));
+    if (removable) {
+      b.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (confirm(`Remove "${color.name}" from My colors? Shapes using it keep their color in this project.`)) removeCustomColor(color.id);
+      });
+    }
+    return b;
+  }
+
+  function render() {
+    const palette = PALETTES.find((p) => p.id === appState.activePalette) || PALETTES[0];
+    box.replaceChildren(...palette.colors.map((c) => swatch(c, palette.name, false)));
+    const mine = customColors();
+    customBox.replaceChildren(...mine.map((c) => swatch(c, 'My colors', true)));
+  }
+
+  addBtn.addEventListener('click', () => {
+    nameInput.value = '';
+    dialog.showModal();
+    nameInput.focus();
+  });
+  document.getElementById('colorCancel').addEventListener('click', () => dialog.close());
+  form.addEventListener('submit', () => {
+    const color = addCustomColor(nameInput.value, hexInput.value);
+    pick(color.id);
+  });
+
+  subscribe((s, patch) => {
+    if ('activePalette' in patch || 'colorsVersion' in patch || 'currentFilament' in patch) render();
+  });
+  render();
+}

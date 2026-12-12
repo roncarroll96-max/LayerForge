@@ -1,0 +1,207 @@
+// Right-hand properties panel for the 2D view. Typed values apply on Enter or when the field
+// loses focus. Positions are shape centres, in mm, with Y pointing up like the printer bed.
+import { appState, setState, subscribe } from '../core/appState.js';
+import { selectedShapes, updateShapes, selectionBBox, changeDoc } from '../core/document.js';
+import { findColor } from '../core/colors.js';
+import { isClosed } from '../core/geometry.js';
+import { normalizeAngle } from '../view2d/tools2d.js';
+
+const fmt = (n) => (Math.round(n * 100) / 100).toString();
+
+export function initPropertiesPanel(body, title) {
+  let signature = '';
+
+  function render() {
+    const shapes = selectedShapes();
+    const sig = shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none';
+    if (sig !== signature || !body.contains(document.activeElement)) {
+      signature = sig;
+      body.replaceChildren();
+      if (!shapes.length) renderDocument();
+      else if (shapes.length === 1) renderSingle(shapes[0]);
+      else renderMulti(shapes);
+    }
+  }
+
+  // ---------- builders ----------
+  function section(label) {
+    const h = document.createElement('div');
+    h.className = 'props-section';
+    h.textContent = label;
+    body.appendChild(h);
+  }
+
+  function row(...children) {
+    const r = document.createElement('div');
+    r.className = 'props-row';
+    r.append(...children);
+    body.appendChild(r);
+    return r;
+  }
+
+  function numField(label, value, onCommit, { unit = 'mm', min = -Infinity, max = Infinity, step = 0.1, title = '' } = {}) {
+    const wrap = document.createElement('label');
+    wrap.className = 'field';
+    if (title) wrap.title = title;
+    const span = document.createElement('span');
+    span.textContent = label;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = String(step);
+    input.value = fmt(value);
+    const commit = () => {
+      const v = parseFloat(input.value);
+      if (!Number.isFinite(v)) { input.value = fmt(value); return; }
+      const clamped = Math.min(max, Math.max(min, v));
+      if (clamped !== value) onCommit(clamped);
+      input.value = fmt(clamped);
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); input.blur(); } if (e.key === 'Escape') { input.value = fmt(value); input.blur(); } });
+    input.addEventListener('change', commit);
+    const u = document.createElement('em');
+    u.textContent = unit;
+    wrap.append(span, input, u);
+    return wrap;
+  }
+
+  function checkbox(label, checked, onChange, title = '') {
+    const wrap = document.createElement('label');
+    wrap.className = 'check';
+    if (title) wrap.title = title;
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.addEventListener('change', () => onChange(input.checked));
+    wrap.append(input, document.createTextNode(` ${label}`));
+    return wrap;
+  }
+
+  function colorRow(colorId) {
+    const c = findColor(colorId);
+    const sw = document.createElement('span');
+    sw.className = 'color-dot';
+    sw.style.background = c?.hex || '#bbb';
+    const t = document.createElement('span');
+    t.textContent = c ? `${c.name} · ${c.brand}` : 'Unknown color';
+    const r = row(sw, t);
+    r.title = 'Click a color in the bottom bar to change it';
+  }
+
+  // ---------- views ----------
+  function renderDocument() {
+    title.textContent = 'Project';
+    section('Build plate');
+    const setPlate = (patch) => {
+      setState({ plate: { ...appState.plate, ...patch } });
+      changeDoc(() => {}); // plate size is saved in the project, so it counts as a change
+    };
+    row(
+      numField('Width', appState.plate.width, (v) => setPlate({ width: v }), { min: 20, max: 1000, step: 1 }),
+      numField('Depth', appState.plate.depth, (v) => setPlate({ depth: v }), { min: 20, max: 1000, step: 1 }),
+    );
+    section('Snapping');
+    row(checkbox('Snap to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }), 'Shortcut: # · hold Alt while dragging to ignore'));
+    row(numField('Grid step', appState.snap.step, (v) => setState({ snap: { ...appState.snap, step: v } }), { min: 0.1, max: 50, step: 0.5 }));
+    section('New shapes use');
+    colorRow(appState.currentFilament);
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Pick a drawing tool on the left, or press its key: V select, R rectangle, U rounded, E ellipse, N polygon, S star, L line, P pen.';
+    body.appendChild(p);
+  }
+
+  function renderSingle(s) {
+    title.textContent = 'Shape';
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 'name-input';
+    name.value = s.name;
+    name.addEventListener('change', () => { const v = name.value.trim(); if (v) updateShapes([s.id], (sh) => { sh.name = v; }); });
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
+    row(name);
+
+    section('Position (center)');
+    row(
+      numField('X', s.x, (v) => updateShapes([s.id], (sh) => { sh.x = v; })),
+      numField('Y', s.y, (v) => updateShapes([s.id], (sh) => { sh.y = v; })),
+    );
+
+    section('Size');
+    const lock = appState.lockProportions;
+    row(
+      numField('Width', s.width, (v) => updateShapes([s.id], (sh) => {
+        if (lock && sh.width && sh.height) sh.height *= v / sh.width;
+        sh.width = v;
+      }), { min: 0.1 }),
+      numField('Height', s.height, (v) => updateShapes([s.id], (sh) => {
+        if (lock && sh.width && sh.height) sh.width *= v / sh.height;
+        sh.height = v;
+      }), { min: s.height ? 0.1 : 0 }),
+    );
+    row(checkbox('Lock proportions', lock, (v) => setState({ lockProportions: v }), 'Typed width and height keep their ratio. Corner handles always keep it; side handles never do.'));
+    row(numField('Rotation', s.rotation, (v) => updateShapes([s.id], (sh) => { sh.rotation = normalizeAngle(v); }), { unit: '°', step: 1 }));
+
+    if (s.type === 'rect') {
+      section('Corners');
+      row(numField('Radius', s.params.cornerRadius || 0, (v) => updateShapes([s.id], (sh) => { sh.params.cornerRadius = v; }), { min: 0, max: Math.min(s.width, s.height) / 2 }));
+    } else if (s.type === 'polygon') {
+      section('Polygon');
+      row(numField('Sides', s.params.sides, (v) => updateShapes([s.id], (sh) => { sh.params.sides = Math.round(v); }), { unit: '', min: 3, max: 64, step: 1 }));
+    } else if (s.type === 'star') {
+      section('Star');
+      row(
+        numField('Points', s.params.points, (v) => updateShapes([s.id], (sh) => { sh.params.points = Math.round(v); }), { unit: '', min: 3, max: 64, step: 1 }),
+        numField('Inner', s.params.innerRatio * 100, (v) => updateShapes([s.id], (sh) => { sh.params.innerRatio = v / 100; }), { unit: '%', min: 5, max: 95, step: 5, title: 'Inner points as a percentage of the outer size' }),
+      );
+    } else if (s.type === 'path' && !isClosed(s)) {
+      section('Line');
+      row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
+    }
+
+    section('Filament');
+    colorRow(s.colorId);
+    row(checkbox('Visible', s.visible, (v) => updateShapes([s.id], (sh) => { sh.visible = v; })));
+  }
+
+  function renderMulti(shapes) {
+    title.textContent = `${shapes.length} shapes`;
+    const b = selectionBBox();
+    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const w = b.maxX - b.minX, h = b.maxY - b.minY;
+    const ids = shapes.map((s) => s.id);
+
+    section('Position (center of selection)');
+    row(
+      numField('X', cx, (v) => updateShapes(ids, (s) => { s.x += v - cx; })),
+      numField('Y', cy, (v) => updateShapes(ids, (s) => { s.y += v - cy; })),
+    );
+    section('Size of selection');
+    const scaleAll = (fx, fy) => updateShapes(ids, (s) => {
+      s.x = cx + (s.x - cx) * fx; s.y = cy + (s.y - cy) * fy;
+      s.width *= fx; s.height *= fy;
+    });
+    const lock = appState.lockProportions;
+    row(
+      numField('Width', w, (v) => { const f = v / w; scaleAll(f, lock ? f : 1); }, { min: 0.1 }),
+      numField('Height', h, (v) => { const f = v / h; scaleAll(lock ? f : 1, f); }, { min: 0.1 }),
+    );
+    row(checkbox('Lock proportions', lock, (v) => setState({ lockProportions: v })));
+
+    section('Filament');
+    const colors = new Set(shapes.map((s) => s.colorId));
+    if (colors.size === 1) colorRow([...colors][0]);
+    else row(Object.assign(document.createElement('span'), { textContent: `${colors.size} different colors`, className: 'hint' }));
+    row(checkbox('Visible', shapes.every((s) => s.visible), (v) => changeDoc((doc) => {
+      for (const s of doc.shapes) if (ids.includes(s.id)) s.visible = v;
+    })));
+  }
+
+  subscribe((state, patch) => {
+    if ('selection' in patch || 'docVersion' in patch || 'colorsVersion' in patch
+      || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch) {
+      if ('selection' in patch || 'lockProportions' in patch) signature = ''; // force rebuild
+      render();
+    }
+  });
+  render();
+}

@@ -15,8 +15,18 @@
         <span class="brand-version" id="appVersion"></span>
       </div>
       <nav class="menu" aria-label="Main menu">
-        <button type="button" class="menu-btn" disabled title="File menu (coming in 0.2)">File</button>
+        <div class="menu-wrap">
+          <button type="button" class="menu-btn" id="btnFileMenu" aria-haspopup="menu" aria-expanded="false" title="New, open and save projects">File</button>
+          <div class="dropdown" id="fileMenu" role="menu" hidden>
+            <button type="button" role="menuitem" data-cmd="new">New project</button>
+            <button type="button" role="menuitem" data-cmd="open">Open…<kbd>Ctrl+O</kbd></button>
+            <hr />
+            <button type="button" role="menuitem" data-cmd="save">Save<kbd>Ctrl+S</kbd></button>
+            <button type="button" role="menuitem" data-cmd="saveAs">Save As…<kbd>Ctrl+Shift+S</kbd></button>
+          </div>
+        </div>
       </nav>
+      <span class="doc-name" id="docName" title="Current project"></span>
       <div class="mode-tabs" role="tablist" aria-label="Editing mode">
         <button type="button" role="tab" class="mode-tab" data-mode="design2d" title="Draw and color flat shapes in mm">2D Design</button>
         <button type="button" role="tab" class="mode-tab" data-mode="revolve" title="Spin or sweep a 2D profile into 3D">Revolve / Sweep</button>
@@ -30,14 +40,14 @@
 
     <aside class="panel panel-left" aria-label="Objects">
       <div class="panel-header">Objects</div>
-      <div class="panel-body" id="objectsList">
-        <p class="empty-note">No shapes yet. Drawing tools arrive in 0.2.</p>
-      </div>
+      <div class="panel-toolbar" id="objectsToolbar"></div>
+      <div class="panel-body objects-body" id="objectsList"></div>
     </aside>
 
     <main class="workspace">
       <section class="view" data-view="design2d" aria-label="2D design view">
         <canvas id="canvas2d"></canvas>
+        <div class="tool-strip" id="toolStrip" role="toolbar" aria-label="Drawing tools"></div>
       </section>
       <section class="view" data-view="revolve" aria-label="Revolve and sweep view">
         <div class="placeholder">
@@ -51,19 +61,46 @@
     </main>
 
     <aside class="panel panel-right" aria-label="Tool options">
-      <div class="panel-header">Engine test</div>
-      <div class="panel-body">
-        <p class="hint">Builds a sample part with the exact CAD engine: a rounded plate with a keychain hole, filleted top edges and a raised second-color layer.</p>
-        <button type="button" class="action-btn wide" id="btnBuildTest" disabled>Build test part</button>
-        <dl class="stats" id="engineStats"></dl>
+      <div class="side-section" data-for="design2d">
+        <div class="panel-header" id="propsTitle">Properties</div>
+        <div class="panel-body" id="propsPanel"></div>
+      </div>
+      <div class="side-section" data-for="view3d revolve">
+        <div class="panel-header">Engine test</div>
+        <div class="panel-body">
+          <p class="hint">Builds a sample part with the exact CAD engine: a rounded plate with a keychain hole, filleted top edges and a raised second-color layer. Your own shapes appear in 3D from 0.3.</p>
+          <button type="button" class="action-btn wide" id="btnBuildTest" disabled>Build test part</button>
+          <dl class="stats" id="engineStats"></dl>
+        </div>
       </div>
     </aside>
 
     <footer class="palette-bar" aria-label="Filament colors">
-      <span class="palette-label">Filament</span>
+      <select id="paletteSelect" class="palette-select" title="Filament brand"></select>
       <div class="swatches" id="swatches"></div>
-      <div class="status" id="statusText" role="status">Starting…</div>
+      <span class="palette-sep" aria-hidden="true"></span>
+      <span class="palette-label">My colors</span>
+      <div class="swatches" id="customSwatches"></div>
+      <button type="button" class="swatch add" id="btnAddColor" title="Add your own filament color">+</button>
+      <div class="status-area">
+        <span class="status" id="statusText" role="status"></span>
+        <span class="cursor-pos" id="cursorPos"></span>
+        <span class="engine-chip" id="engineStatus" title="Exact CAD engine">Engine: loading…</span>
+      </div>
     </footer>
+
+    <dialog id="colorDialog" class="dialog">
+      <form method="dialog" id="colorForm">
+        <h3>Add a filament color</h3>
+        <label>Name <input type="text" id="colorName" placeholder="e.g. Sunlu Silk Gold" maxlength="40" required /></label>
+        <label>Color <input type="color" id="colorHex" value="#d4a017" /></label>
+        <div class="dialog-actions">
+          <button type="button" class="action-btn" value="cancel" id="colorCancel">Cancel</button>
+          <button type="submit" class="action-btn primary" value="ok">Add color</button>
+        </div>
+      </form>
+    </dialog>
+    <input type="file" id="openFileInput" accept=".lfp,application/json" hidden />
   </div>
   <script type="module" src="/src/main.js"></script>
 </body>

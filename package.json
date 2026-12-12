@@ -1,6 +1,6 @@
 {
   "name": "layerforge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "LayerForge: design multi-color 3D prints",
   "type": "module",

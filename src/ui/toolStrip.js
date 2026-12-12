@@ -1,0 +1,60 @@
+// Vertical tool strip on the 2D view. One button = one tool; the tooltip names its key.
+import { appState, setState, subscribe } from '../core/appState.js';
+import { TOOL_INFO } from '../view2d/tools2d.js';
+
+const ICONS = {
+  select: '<path d="M5 3l12 8-5.5 1.2L14 18l-2.2 1-2.6-5.6L5 17z"/>',
+  rect: '<rect x="4" y="6" width="16" height="12"/>',
+  rounded: '<rect x="4" y="6" width="16" height="12" rx="4"/>',
+  ellipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/>',
+  polygon: '<path d="M12 4l7.6 5.5-2.9 9H7.3l-2.9-9z"/>',
+  star: '<path d="M12 3.5l2.5 5.6 6 .6-4.5 4 1.3 6-5.3-3.1-5.3 3.1 1.3-6-4.5-4 6-.6z"/>',
+  line: '<path d="M5 19L19 5"/>',
+  pen: '<path d="M4 18l5-11 6 4 5-6"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="7" r="1.6"/><circle cx="15" cy="11" r="1.6"/><circle cx="20" cy="5" r="1.6"/>',
+  fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+  snap: '<path d="M4 4h16v16H4zM4 12h16M12 4v16"/>',
+};
+
+const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+
+export function initToolStrip(container, { onFit }) {
+  const order = ['select', 'rect', 'rounded', 'ellipse', 'polygon', 'star', 'line', 'pen'];
+  const buttons = {};
+  for (const name of order) {
+    const info = TOOL_INFO[name];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tool-btn';
+    b.innerHTML = svg(name);
+    b.title = `${info.label} (${info.key})`;
+    b.setAttribute('aria-label', info.label);
+    b.addEventListener('click', () => setState({ tool: name }));
+    container.appendChild(b);
+    buttons[name] = b;
+  }
+
+  container.appendChild(Object.assign(document.createElement('hr'), { className: 'tool-sep' }));
+
+  const fit = document.createElement('button');
+  fit.type = 'button';
+  fit.className = 'tool-btn';
+  fit.innerHTML = svg('fit');
+  fit.title = 'Zoom to build plate (Home) · scroll wheel zooms · middle-drag or Space+drag pans';
+  fit.addEventListener('click', onFit);
+  container.appendChild(fit);
+
+  const snap = document.createElement('button');
+  snap.type = 'button';
+  snap.className = 'tool-btn';
+  snap.innerHTML = svg('snap');
+  snap.addEventListener('click', () => setState({ snap: { ...appState.snap, enabled: !appState.snap.enabled } }));
+  container.appendChild(snap);
+
+  function refresh() {
+    for (const [name, b] of Object.entries(buttons)) b.classList.toggle('active', appState.tool === name);
+    snap.classList.toggle('active', appState.snap.enabled);
+    snap.title = `Snap to ${appState.snap.step} mm grid: ${appState.snap.enabled ? 'on' : 'off'} (# key) · hold Alt while dragging to ignore snapping`;
+  }
+  subscribe((s, patch) => { if ('tool' in patch || 'snap' in patch) refresh(); });
+  refresh();
+}

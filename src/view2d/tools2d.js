@@ -1,0 +1,477 @@
+// 2D tools. Each tool handles pointer events in world mm and can draw an overlay.
+// Rules kept simple on purpose (spec: one clear action per button):
+//   corner handles resize proportionally, side handles resize one direction,
+//   Shift = square / circle / 15° steps, Alt = ignore snapping while dragging.
+import { appState, setState, subscribe } from '../core/appState.js';
+import {
+  addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
+} from '../core/document.js';
+import { worldOutline, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, isClosed, DEG } from '../core/geometry.js';
+import { createLogger } from '../core/log.js';
+
+const log = createLogger('tools2d');
+
+const ACCENT = '#f08a24';
+const HANDLE_PX = 7;
+const ROTATE_GAP_PX = 26;
+const DRAG_START_PX = 3;
+const DEFAULT_SIZE = 20; // mm, used when you click without dragging
+
+export const TOOL_INFO = {
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it · drag to move · drag the handles to resize or rotate · drag on empty space to box-select' },
+  rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
+  rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
+  ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle' },
+  polygon: { label: 'Polygon', key: 'N', hint: 'Drag to draw a polygon (Shift: even width and height) · number of sides is in the properties panel' },
+  star: { label: 'Star', key: 'S', hint: 'Drag to draw a star (Shift: even width and height) · points and inner size are in the properties panel' },
+  line: { label: 'Line', key: 'L', hint: 'Drag, or click two points, to draw a line (Shift: 15° steps) · Escape cancels' },
+  pen: { label: 'Pen', key: 'P', hint: 'Click to add points · click the first point or double-click to close and fill · Enter keeps it as an open line · Backspace removes the last point' },
+};
+
+const SHAPE_TOOLS = {
+  rect: { type: 'rect', params: () => ({ cornerRadius: 0 }), nameKind: 'rect' },
+  rounded: { type: 'rect', params: () => ({ cornerRadius: 3 }), nameKind: 'rect' },
+  ellipse: { type: 'ellipse', params: () => ({}), nameKind: 'ellipse' },
+  polygon: { type: 'polygon', params: () => ({ sides: 6 }), nameKind: 'polygon' },
+  star: { type: 'star', params: () => ({ points: 5, innerRatio: 0.5 }), nameKind: 'star' },
+};
+
+export function createTools(view) {
+  let drag = null;   // active select-tool drag
+  let draw = null;   // active drawing state
+  let hoverId = null;
+  let cursorWorld = null;
+
+  const screenDist = (a, b) => {
+    const [ax, ay] = view.toScreen(a), [bx, by] = view.toScreen(b);
+    return Math.hypot(ax - bx, ay - by);
+  };
+
+  function setTool(name) {
+    if (appState.tool !== name) setState({ tool: name });
+  }
+
+  subscribe((state, patch) => {
+    if ('tool' in patch) {
+      draw = null;
+      drag = null;
+      view.setCursor(state.tool === 'select' ? 'default' : 'crosshair');
+      view.setHint(TOOL_INFO[state.tool]?.hint || '');
+      view.requestRender();
+    }
+  });
+
+  // ---------- selection frame and handles ----------
+  function selectionFrame() {
+    const shapes = selectedShapes().filter((s) => s.visible);
+    if (!shapes.length) return null;
+    const handles = [];
+    if (shapes.length === 1) {
+      const s = shapes[0];
+      for (const hx of [-1, 0, 1]) for (const hy of [-1, 0, 1]) {
+        if (!hx && !hy) continue;
+        handles.push({ hx, hy, pt: toWorld(s, [(hx * s.width) / 2, (hy * s.height) / 2]) });
+      }
+      const top = toWorld(s, [0, s.height / 2]);
+      const rot = toWorld(s, [0, s.height / 2 + ROTATE_GAP_PX / view.scale]);
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => toWorld(s, [(a * s.width) / 2, (b * s.height) / 2]));
+      return { single: s, handles, top, rot, corners, center: [s.x, s.y] };
+    }
+    const b = shapesBBox(shapes);
+    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    const hw = (b.maxX - b.minX) / 2, hh = (b.maxY - b.minY) / 2;
+    for (const hx of [-1, 0, 1]) for (const hy of [-1, 0, 1]) {
+      if (!hx && !hy) continue;
+      handles.push({ hx, hy, pt: [cx + hx * hw, cy + hy * hh] });
+    }
+    const top = [cx, b.maxY];
+    const rot = [cx, b.maxY + ROTATE_GAP_PX / view.scale];
+    const corners = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
+    return { single: null, box: b, handles, top, rot, corners, center: [cx, cy] };
+  }
+
+  function handleAt(world) {
+    const f = selectionFrame();
+    if (!f) return null;
+    if (screenDist(world, f.rot) <= HANDLE_PX + 2) return { kind: 'rotate', frame: f };
+    for (const h of f.handles) if (screenDist(world, h.pt) <= HANDLE_PX) return { kind: 'resize', frame: f, h };
+    return null;
+  }
+
+  function shapeAt(world) {
+    const tol = 4 / view.scale;
+    const shapes = appState.doc.shapes;
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      if (shapes[i].visible && hitTest(shapes[i], world, tol)) return shapes[i];
+    }
+    return null;
+  }
+
+  function cursorForHandle(hit) {
+    if (hit.kind === 'rotate') return 'grab';
+    const { hx, hy } = hit.h;
+    const rot = hit.frame.single ? hit.frame.single.rotation : 0;
+    const ang = ((Math.atan2(hy, hx) / DEG - rot) % 180 + 180) % 180; // screen y is flipped
+    if (ang < 22.5 || ang >= 157.5) return 'ew-resize';
+    if (ang < 67.5) return 'nesw-resize';
+    if (ang < 112.5) return 'ns-resize';
+    return 'nwse-resize';
+  }
+
+  // ---------- select tool ----------
+  function selectDown({ e, world }) {
+    const hit = handleAt(world);
+    if (hit) {
+      const shapes = selectedShapes();
+      drag = {
+        kind: hit.kind, frame: hit.frame, h: hit.h, start: world,
+        orig: new Map(shapes.map((s) => [s.id, structuredClone(s)])),
+        startAngle: Math.atan2(world[1] - hit.frame.center[1], world[0] - hit.frame.center[0]),
+      };
+      return;
+    }
+    const shape = shapeAt(world);
+    const additive = e.shiftKey || e.ctrlKey;
+    if (shape) {
+      if (additive) { toggleInSelection(shape.id); return; }
+      if (!appState.selection.includes(shape.id)) setSelection([shape.id]);
+      drag = {
+        kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: shape.id,
+        orig: new Map(selectedShapes().map((s) => [s.id, { x: s.x, y: s.y }])),
+      };
+      return;
+    }
+    drag = { kind: 'marquee', a: world, b: world, additive, base: additive ? [...appState.selection] : [] };
+    if (!additive) setSelection([]);
+  }
+
+  function selectMove({ e, world }) {
+    if (!drag) {
+      const hit = handleAt(world);
+      if (hit) { view.setCursor(cursorForHandle(hit)); setHover(null); return; }
+      const s = shapeAt(world);
+      view.setCursor(s ? 'move' : 'default');
+      setHover(s ? s.id : null);
+      return;
+    }
+    if (drag.kind === 'move') {
+      if (!drag.started) {
+        const [sx, sy] = view.toScreen(world);
+        if (Math.hypot(sx - drag.startScreen[0], sy - drag.startScreen[1]) < DRAG_START_PX) return;
+        drag.started = true;
+      }
+      const dx = view.snapDelta(world[0] - drag.start[0], e);
+      const dy = view.snapDelta(world[1] - drag.start[1], e);
+      updateShapes([...drag.orig.keys()], (s) => {
+        const o = drag.orig.get(s.id);
+        s.x = o.x + dx; s.y = o.y + dy;
+      });
+    } else if (drag.kind === 'marquee') {
+      drag.b = world;
+      view.requestRender();
+    } else if (drag.kind === 'resize') {
+      drag.frame.single ? resizeSingle(drag, view.snapPoint(world, e)) : resizeMulti(drag, view.snapPoint(world, e));
+    } else if (drag.kind === 'rotate') {
+      rotateSelection(drag, world, e);
+    }
+  }
+
+  function selectUp() {
+    // A plain click (no drag) on a shape inside a multi-selection selects just that shape.
+    if (drag?.kind === 'move' && !drag.started && appState.selection.length > 1) {
+      setSelection([drag.clickedId]);
+    }
+    if (drag?.kind === 'marquee') {
+      const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
+      const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
+      if (screenDist(drag.a, drag.b) > DRAG_START_PX) {
+        const hits = appState.doc.shapes.filter((s) => {
+          if (!s.visible) return false;
+          const b = shapesBBox([s]);
+          return b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY;
+        }).map((s) => s.id);
+        setSelection([...drag.base, ...hits]);
+      }
+    }
+    drag = null;
+    view.requestRender();
+  }
+
+  function resizeSingle(d, world) {
+    const o = d.orig.values().next().value;
+    const { hx, hy } = d.h;
+    const p = toLocal(o, world);
+    const ax = (-hx * o.width) / 2, ay = (-hy * o.height) / 2; // opposite handle (anchor)
+    let w = o.width, h = o.height;
+    if (hx && hy) {
+      const s = Math.max(
+        o.width ? Math.abs(p[0] - ax) / o.width : 0,
+        o.height ? Math.abs(p[1] - ay) / o.height : 0,
+      );
+      w = o.width * s; h = o.height * s;
+    } else if (hx) {
+      w = Math.abs(p[0] - ax);
+    } else {
+      h = Math.abs(p[1] - ay);
+    }
+    w = Math.max(w, o.width ? 0.1 : 0);
+    h = Math.max(h, o.height ? 0.1 : 0);
+    const lc = [hx ? ax + (hx * w) / 2 : 0, hy ? ay + (hy * h) / 2 : 0];
+    const [cx, cy] = toWorld(o, lc);
+    updateShapes([o.id], (s) => { s.width = w; s.height = h; s.x = cx; s.y = cy; });
+  }
+
+  function resizeMulti(d, world) {
+    const b = d.frame.box;
+    const { hx, hy } = d.h;
+    const ax = hx > 0 ? b.minX : b.maxX, ay = hy > 0 ? b.minY : b.maxY;
+    const bw = b.maxX - b.minX, bh = b.maxY - b.minY;
+    let sx = hx ? Math.abs(world[0] - ax) / (bw || 1) : 1;
+    let sy = hy ? Math.abs(world[1] - ay) / (bh || 1) : 1;
+    if (hx && hy) sx = sy = Math.max(sx, sy);
+    sx = Math.max(sx, 0.01); sy = Math.max(sy, 0.01);
+    updateShapes([...d.orig.keys()], (s) => {
+      const o = d.orig.get(s.id);
+      s.x = hx ? ax + (o.x - ax) * sx : o.x;
+      s.y = hy ? ay + (o.y - ay) * sy : o.y;
+      // Rotated shapes keep their rotation; their size follows the nearer axis.
+      const swap = Math.abs(Math.sin(o.rotation * DEG)) > Math.SQRT1_2;
+      s.width = o.width * (swap ? sy : sx);
+      s.height = o.height * (swap ? sx : sy);
+    });
+  }
+
+  function rotateSelection(d, world, e) {
+    const [cx, cy] = d.frame.center;
+    let delta = (Math.atan2(world[1] - cy, world[0] - cx) - d.startAngle) / DEG;
+    if (e.shiftKey) delta = Math.round(delta / 15) * 15;
+    const c = Math.cos(delta * DEG), s = Math.sin(delta * DEG);
+    updateShapes([...d.orig.keys()], (sh) => {
+      const o = d.orig.get(sh.id);
+      const dx = o.x - cx, dy = o.y - cy;
+      sh.x = cx + dx * c - dy * s;
+      sh.y = cy + dx * s + dy * c;
+      sh.rotation = normalizeAngle(o.rotation + delta);
+    });
+  }
+
+  function setHover(id) {
+    if (hoverId !== id) { hoverId = id; view.requestRender(); }
+  }
+
+  // ---------- shape tools (rect, rounded, ellipse, polygon, star) ----------
+  function boxFromDrag(a, b, square) {
+    let dx = b[0] - a[0], dy = b[1] - a[1];
+    if (square) {
+      const m = Math.max(Math.abs(dx), Math.abs(dy));
+      dx = Math.sign(dx || 1) * m; dy = Math.sign(dy || 1) * m;
+    }
+    return { x: a[0] + dx / 2, y: a[1] + dy / 2, width: Math.abs(dx), height: Math.abs(dy) };
+  }
+
+  function shapeToolDown(tool, { e, world }) {
+    const p = view.snapPoint(world, e);
+    draw = { tool, a: p, b: p };
+  }
+
+  function shapeToolMove({ e, world }) {
+    if (!draw) return;
+    draw.b = view.snapPoint(world, e);
+    draw.square = e.shiftKey;
+    view.requestRender();
+  }
+
+  function shapeToolUp(tool) {
+    if (!draw) return;
+    const def = SHAPE_TOOLS[tool];
+    let box;
+    if (screenDist(draw.a, draw.b) < 4) {
+      box = { x: draw.a[0], y: draw.a[1], width: DEFAULT_SIZE, height: DEFAULT_SIZE };
+    } else {
+      box = boxFromDrag(draw.a, draw.b, draw.square);
+      if (box.width < 0.1 || box.height < 0.1) { draw = null; view.requestRender(); return; }
+    }
+    draw = null;
+    addShape({ type: def.type, ...box, params: def.params(), nameKind: def.nameKind });
+    setTool('select');
+  }
+
+  function previewShape(tool) {
+    const def = SHAPE_TOOLS[tool];
+    const box = boxFromDrag(draw.a, draw.b, draw.square);
+    return { type: def.type, ...box, rotation: 0, params: def.params() };
+  }
+
+  // ---------- line tool ----------
+  function constrainAngle(a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    const ang = Math.round(Math.atan2(dy, dx) / (15 * DEG)) * 15 * DEG;
+    return [a[0] + len * Math.cos(ang), a[1] + len * Math.sin(ang)];
+  }
+
+  function lineDown({ e, world }) {
+    const p = view.snapPoint(world, e);
+    if (draw && !draw.dragging) { finishLine(draw.a, e.shiftKey ? constrainAngle(draw.a, p) : p); return; }
+    draw = { a: p, b: p, dragging: true };
+  }
+
+  function lineMove({ e, world }) {
+    if (!draw) return;
+    const p = view.snapPoint(world, e);
+    draw.b = e.shiftKey ? constrainAngle(draw.a, p) : p;
+    view.requestRender();
+  }
+
+  function lineUp() {
+    if (!draw || !draw.dragging) return;
+    if (screenDist(draw.a, draw.b) > 4) finishLine(draw.a, draw.b);
+    else draw.dragging = false; // click-click mode: wait for the second point
+  }
+
+  function finishLine(a, b) {
+    draw = null;
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.1) return;
+    addShape({ type: 'path', ...pathFromWorldPoints([a, b], false, 1), nameKind: 'line' });
+    setTool('select');
+  }
+
+  // ---------- pen tool ----------
+  function penDown({ e, world }) {
+    const p = view.snapPoint(world, e);
+    if (!draw) draw = { pts: [] };
+    if (draw.pts.length >= 3 && screenDist(p, draw.pts[0]) <= 8) { finishPen(true); return; }
+    const last = draw.pts[draw.pts.length - 1];
+    if (!last || screenDist(last, p) > 2) draw.pts.push(p);
+    view.requestRender();
+  }
+
+  function penMove({ e, world }) {
+    cursorWorld = view.snapPoint(world, e);
+    if (draw) view.requestRender();
+  }
+
+  function finishPen(closed) {
+    if (!draw) return;
+    const pts = draw.pts;
+    draw = null;
+    if (closed && pts.length >= 3) {
+      addShape({ type: 'path', ...pathFromWorldPoints(pts, true, 1), nameKind: 'path' });
+      setTool('select');
+    } else if (pts.length >= 2) {
+      addShape({ type: 'path', ...pathFromWorldPoints(pts, false, 1), nameKind: 'line' });
+      setTool('select');
+    }
+    view.requestRender();
+  }
+
+  // ---------- routing ----------
+  function down(ev) {
+    const t = appState.tool;
+    if (t === 'select') selectDown(ev);
+    else if (SHAPE_TOOLS[t]) shapeToolDown(t, ev);
+    else if (t === 'line') lineDown(ev);
+    else if (t === 'pen') penDown(ev);
+  }
+
+  function move(ev) {
+    const t = appState.tool;
+    if (t === 'select') selectMove(ev);
+    else if (SHAPE_TOOLS[t]) shapeToolMove(ev);
+    else if (t === 'line') lineMove(ev);
+    else if (t === 'pen') penMove(ev);
+  }
+
+  function up(ev) {
+    const t = appState.tool;
+    if (t === 'select') selectUp(ev);
+    else if (SHAPE_TOOLS[t]) shapeToolUp(t, ev);
+    else if (t === 'line') lineUp(ev);
+  }
+
+  function dblclick() {
+    if (appState.tool === 'pen' && draw) finishPen(draw.pts.length >= 3);
+  }
+
+  // Returns true when the key was used by the active tool.
+  function key(e) {
+    if (appState.tool === 'pen' && draw) {
+      if (e.key === 'Enter') { finishPen(false); return true; }
+      if (e.key === 'Backspace') { draw.pts.pop(); if (!draw.pts.length) draw = null; view.requestRender(); return true; }
+    }
+    if (e.key === 'Escape') {
+      if (draw || drag) { draw = null; drag = null; view.requestRender(); return true; }
+      if (appState.tool !== 'select') { setTool('select'); return true; }
+      if (appState.selection.length) { setSelection([]); return true; }
+    }
+    return false;
+  }
+
+  // ---------- overlay ----------
+  function strokeWorld(ctx, pts, closed) {
+    ctx.beginPath();
+    pts.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    if (closed) ctx.closePath();
+    ctx.stroke();
+  }
+
+  function drawOverlay(ctx) {
+    const t = appState.tool;
+    ctx.lineWidth = 1.5;
+
+    if (t === 'select' && hoverId && !appState.selection.includes(hoverId)) {
+      const s = getShape(hoverId);
+      if (s) { ctx.strokeStyle = 'rgba(255,255,255,0.55)'; strokeWorld(ctx, worldOutline(s), isClosed(s)); }
+    }
+
+    if (t === 'select') {
+      const f = selectionFrame();
+      if (f) {
+        ctx.strokeStyle = 'rgba(240,138,36,0.7)';
+        ctx.setLineDash([4, 4]);
+        strokeWorld(ctx, f.corners, true);
+        ctx.setLineDash([]);
+        strokeWorld(ctx, [f.top, f.rot], false);
+        for (const h of f.handles) {
+          const [x, y] = view.toScreen(h.pt);
+          ctx.fillStyle = '#15171c';
+          ctx.strokeStyle = ACCENT;
+          ctx.fillRect(x - 4, y - 4, 8, 8);
+          ctx.strokeRect(x - 4, y - 4, 8, 8);
+        }
+        const [rx, ry] = view.toScreen(f.rot);
+        ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+        ctx.fillStyle = ACCENT; ctx.fill();
+      }
+      if (drag?.kind === 'marquee') {
+        const [ax, ay] = view.toScreen(drag.a), [bx, by] = view.toScreen(drag.b);
+        ctx.fillStyle = 'rgba(240,138,36,0.08)';
+        ctx.strokeStyle = ACCENT;
+        ctx.setLineDash([4, 3]);
+        ctx.fillRect(ax, ay, bx - ax, by - ay);
+        ctx.strokeRect(ax, ay, bx - ax, by - ay);
+        ctx.setLineDash([]);
+      }
+    }
+
+    ctx.strokeStyle = ACCENT;
+    if (SHAPE_TOOLS[t] && draw) strokeWorld(ctx, worldOutline(previewShape(t)), true);
+    if (t === 'line' && draw) strokeWorld(ctx, [draw.a, draw.b], false);
+    if (t === 'pen' && draw?.pts.length) {
+      strokeWorld(ctx, cursorWorld ? [...draw.pts, cursorWorld] : draw.pts, false);
+      ctx.fillStyle = ACCENT;
+      draw.pts.forEach((p, i) => {
+        const [x, y] = view.toScreen(p);
+        ctx.beginPath(); ctx.arc(x, y, i === 0 ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+  }
+
+  log.info('tools ready');
+  return { down, move, up, dblclick, key, drawOverlay, setTool };
+}
+
+export function normalizeAngle(a) {
+  a = ((a % 360) + 360) % 360;
+  return a > 180 ? a - 360 : a;
+}

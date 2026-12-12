@@ -1,51 +1,296 @@
-// 2D design view: top-down mm grid of the build plate. Drawing tools are added in 0.2.
-export function createCanvas2D(canvas, plate) {
+// 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
+import { appState, subscribe } from '../core/appState.js';
+import { worldOutline, isClosed } from '../core/geometry.js';
+import { colorHex } from '../core/colors.js';
+import { createTools } from './tools2d.js';
+import { createLogger } from '../core/log.js';
+
+const log = createLogger('view2d');
+const RULER = 20; // px
+
+export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
   const ctx = canvas.getContext('2d');
+  const cam = { scale: 2, ox: 0, oy: 0, fitted: false };
+  let size = { w: 0, h: 0 };
+  let renderQueued = false;
+  let spaceHeld = false;
+  let pan = null;
 
-  function draw() {
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (!w || !h) return;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const view = {
+    toScreen: ([x, y]) => [x * cam.scale + cam.ox, -y * cam.scale + cam.oy],
+    toWorld: ([sx, sy]) => [(sx - cam.ox) / cam.scale, -(sy - cam.oy) / cam.scale],
+    get scale() { return cam.scale; },
+    snapPoint(pt, e) {
+      if (!appState.snap.enabled || e?.altKey) return pt;
+      const st = appState.snap.step;
+      return [Math.round(pt[0] / st) * st, Math.round(pt[1] / st) * st];
+    },
+    snapDelta(d, e) {
+      if (!appState.snap.enabled || e?.altKey) return d;
+      const st = appState.snap.step;
+      return Math.round(d / st) * st;
+    },
+    requestRender,
+    setCursor: (c) => { canvas.style.cursor = c; },
+    setHint: (t) => onHint?.(t),
+  };
 
-    ctx.fillStyle = '#15171c';
-    ctx.fillRect(0, 0, w, h);
+  const tools = createTools(view);
 
-    // Fit the plate with a margin; y grows upward like the printer's bed.
-    const margin = 40;
-    const scale = Math.min((w - margin * 2) / plate.width, (h - margin * 2) / plate.depth);
-    const cx = w / 2, cy = h / 2;
-    const toX = (mm) => cx + mm * scale;
-    const toY = (mm) => cy - mm * scale;
-
-    const hw = plate.width / 2, hd = plate.depth / 2;
-    ctx.fillStyle = '#24282f';
-    ctx.fillRect(toX(-hw), toY(hd), plate.width * scale, plate.depth * scale);
-
-    for (let mm = -hw; mm <= hw + 0.001; mm += 10) {
-      ctx.strokeStyle = Math.abs(mm % 50) < 0.001 ? '#4a5262' : '#343a45';
-      ctx.beginPath(); ctx.moveTo(toX(mm), toY(-hd)); ctx.lineTo(toX(mm), toY(hd)); ctx.stroke();
-    }
-    for (let mm = -hd; mm <= hd + 0.001; mm += 10) {
-      ctx.strokeStyle = Math.abs(mm % 50) < 0.001 ? '#4a5262' : '#343a45';
-      ctx.beginPath(); ctx.moveTo(toX(-hw), toY(mm)); ctx.lineTo(toX(hw), toY(mm)); ctx.stroke();
-    }
-
-    // Axes from the plate center.
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#ef5b5b';
-    ctx.beginPath(); ctx.moveTo(toX(0), toY(0)); ctx.lineTo(toX(30), toY(0)); ctx.stroke();
-    ctx.strokeStyle = '#4cc38a';
-    ctx.beginPath(); ctx.moveTo(toX(0), toY(0)); ctx.lineTo(toX(0), toY(30)); ctx.stroke();
-    ctx.lineWidth = 1;
-
-    ctx.fillStyle = '#9aa1b0';
-    ctx.font = '12px Segoe UI, sans-serif';
-    ctx.fillText(`${plate.width} × ${plate.depth} mm build plate`, toX(-hw), toY(hd) - 10);
+  // ---------- camera ----------
+  function fitPlate() {
+    const aw = size.w - RULER, ah = size.h - RULER;
+    if (aw <= 0 || ah <= 0) return;
+    cam.scale = Math.max(0.3, Math.min((aw - 60) / appState.plate.width, (ah - 60) / appState.plate.depth));
+    cam.ox = RULER + aw / 2;
+    cam.oy = RULER + ah / 2;
+    cam.fitted = true;
+    requestRender();
   }
 
-  new ResizeObserver(draw).observe(canvas);
-  return { redraw: draw };
+  function zoomAt(sx, sy, factor) {
+    const [wx, wy] = view.toWorld([sx, sy]);
+    cam.scale = Math.max(0.3, Math.min(300, cam.scale * factor));
+    cam.ox = sx - wx * cam.scale;
+    cam.oy = sy + wy * cam.scale;
+    requestRender();
+  }
+
+  new ResizeObserver(() => {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    if (size.w && cam.fitted) { cam.ox += (w - size.w) / 2; cam.oy += (h - size.h) / 2; }
+    size = { w, h };
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    if (!cam.fitted) fitPlate();
+    requestRender();
+  }).observe(canvas);
+
+  // ---------- input ----------
+  const local = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.focus();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    const s = local(e);
+    if (e.button === 1 || (e.button === 0 && spaceHeld)) {
+      pan = { sx: s[0], sy: s[1], ox: cam.ox, oy: cam.oy };
+      view.setCursor('grabbing');
+      e.preventDefault();
+      return;
+    }
+    if (e.button !== 0) return;
+    tools.down({ e, screen: s, world: view.toWorld(s) });
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const s = local(e);
+    const w = view.toWorld(s);
+    onCursor?.(w);
+    if (pan) {
+      cam.ox = pan.ox + (s[0] - pan.sx);
+      cam.oy = pan.oy + (s[1] - pan.sy);
+      requestRender();
+      return;
+    }
+    tools.move({ e, screen: s, world: w });
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    if (pan) { pan = null; view.setCursor(spaceHeld ? 'grab' : 'default'); return; }
+    const s = local(e);
+    tools.up({ e, screen: s, world: view.toWorld(s) });
+  });
+
+  canvas.addEventListener('dblclick', (e) => {
+    const s = local(e);
+    tools.dblclick({ e, screen: s, world: view.toWorld(s) });
+  });
+
+  canvas.addEventListener('pointerleave', () => onCursor?.(null));
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const [sx, sy] = local(e);
+    zoomAt(sx, sy, Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && appState.mode === 'design2d' && !isTyping(e)) {
+      if (!spaceHeld) { spaceHeld = true; view.setCursor('grab'); }
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') { spaceHeld = false; if (!pan) view.setCursor('default'); }
+  });
+
+  subscribe((state, patch) => {
+    if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch) requestRender();
+    if ('plate' in patch) fitPlate();
+    if ('mode' in patch && state.mode === 'design2d') requestRender();
+  });
+
+  // ---------- drawing ----------
+  function requestRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; draw(); });
+  }
+
+  function draw() {
+    if (!size.w) return;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#15171c';
+    ctx.fillRect(0, 0, size.w, size.h);
+
+    drawPlate();
+    drawShapes();
+    tools.drawOverlay(ctx);
+    drawRulers();
+  }
+
+  function drawPlate() {
+    const { width: pw, depth: pd } = appState.plate;
+    const [x0, y0] = view.toScreen([-pw / 2, pd / 2]);
+    ctx.fillStyle = '#24282f';
+    ctx.fillRect(x0, y0, pw * cam.scale, pd * cam.scale);
+
+    const minor = cam.scale >= 8 ? 1 : cam.scale >= 1.6 ? 5 : 10;
+    const major = minor === 1 ? 10 : 50;
+    for (const [step, color] of [[minor, '#2d323b'], [major, '#454c5a']]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let mm = -pw / 2; mm <= pw / 2 + 1e-6; mm += step) {
+        if (step === minor && Math.abs(mm % major) < 1e-6) continue;
+        const [sx] = view.toScreen([mm, 0]);
+        ctx.moveTo(Math.round(sx) + 0.5, y0); ctx.lineTo(Math.round(sx) + 0.5, y0 + pd * cam.scale);
+      }
+      for (let mm = -pd / 2; mm <= pd / 2 + 1e-6; mm += step) {
+        if (step === minor && Math.abs(mm % major) < 1e-6) continue;
+        const [, sy] = view.toScreen([0, mm]);
+        ctx.moveTo(x0, Math.round(sy) + 0.5); ctx.lineTo(x0 + pw * cam.scale, Math.round(sy) + 0.5);
+      }
+      ctx.stroke();
+    }
+
+    const [cx, cy] = view.toScreen([0, 0]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ef5b5b';
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + 24, cy); ctx.stroke();
+    ctx.strokeStyle = '#4cc38a';
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - 24); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+
+  function tracePath(shape) {
+    const pts = worldOutline(shape).map(view.toScreen);
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    if (isClosed(shape)) ctx.closePath();
+  }
+
+  function drawShapes() {
+    const sel = new Set(appState.selection);
+    for (const shape of appState.doc.shapes) {
+      if (!shape.visible) continue;
+      const hex = colorHex(shape.colorId);
+      tracePath(shape);
+      if (isClosed(shape)) {
+        ctx.fillStyle = hex;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = Math.max(1, (shape.params.strokeWidth || 1) * cam.scale);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+    }
+    // Selected outlines on top so they stay visible under overlapping shapes.
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = '#f08a24';
+    ctx.lineWidth = 1.5;
+    for (const shape of appState.doc.shapes) {
+      if (!shape.visible || !sel.has(shape.id)) continue;
+      tracePath(shape);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
+  function niceStep(minPx) {
+    for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500]) if (s * cam.scale >= minPx) return s;
+    return 1000;
+  }
+
+  function drawRulers() {
+    ctx.fillStyle = '#1d2027';
+    ctx.fillRect(0, 0, size.w, RULER);
+    ctx.fillRect(0, 0, RULER, size.h);
+    ctx.strokeStyle = '#323743';
+    ctx.beginPath();
+    ctx.moveTo(0, RULER + 0.5); ctx.lineTo(size.w, RULER + 0.5);
+    ctx.moveTo(RULER + 0.5, 0); ctx.lineTo(RULER + 0.5, size.h);
+    ctx.stroke();
+
+    const label = niceStep(55);
+    const minor = label / (label % 5 === 0 ? 5 : 2);
+    ctx.fillStyle = '#9aa1b0';
+    ctx.strokeStyle = '#5b6372';
+    ctx.font = '10px Segoe UI, sans-serif';
+    ctx.textBaseline = 'top';
+
+    const [wx0] = view.toWorld([RULER, 0]);
+    const [wx1] = view.toWorld([size.w, 0]);
+    ctx.beginPath();
+    for (let mm = Math.floor(wx0 / minor) * minor; mm <= wx1; mm += minor) {
+      const [sx] = view.toScreen([mm, 0]);
+      if (sx < RULER) continue;
+      const isLabel = Math.abs(mm / label - Math.round(mm / label)) < 1e-6;
+      ctx.moveTo(Math.round(sx) + 0.5, RULER); ctx.lineTo(Math.round(sx) + 0.5, isLabel ? 6 : 14);
+      if (isLabel) ctx.fillText(String(Math.round(mm)), sx + 3, 2);
+    }
+    const [, wyTop] = view.toWorld([0, RULER]);
+    const [, wyBot] = view.toWorld([0, size.h]);
+    for (let mm = Math.floor(wyBot / minor) * minor; mm <= wyTop; mm += minor) {
+      const [, sy] = view.toScreen([0, mm]);
+      if (sy < RULER) continue;
+      const isLabel = Math.abs(mm / label - Math.round(mm / label)) < 1e-6;
+      ctx.moveTo(RULER, Math.round(sy) + 0.5); ctx.lineTo(isLabel ? 6 : 14, Math.round(sy) + 0.5);
+      if (isLabel) {
+        ctx.save();
+        ctx.translate(2, sy - 3);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText(String(Math.round(mm)), 0, 0);
+        ctx.restore();
+      }
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#1d2027';
+    ctx.fillRect(0, 0, RULER, RULER);
+    ctx.fillStyle = '#5b6372';
+    ctx.fillText('mm', 2, 5);
+  }
+
+  canvas.tabIndex = 0;
+  log.info('2D view ready');
+  return { fitPlate, requestRender, tools, view, zoomBy: (f) => zoomAt(size.w / 2, size.h / 2, f) };
+}
+
+export function isTyping(e) {
+  const t = e.target;
+  return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 }
