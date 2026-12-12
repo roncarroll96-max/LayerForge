@@ -1,7 +1,9 @@
 // Right-hand properties panel for the 2D view. Typed values apply on Enter or when the field
 // loses focus. Positions are shape centres, in mm, with Y pointing up like the printer bed.
 import { appState, setState, subscribe } from '../core/appState.js';
-import { selectedShapes, updateShapes, selectionBBox, changeDoc } from '../core/document.js';
+import {
+  selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, dependentsOf, sitOnShapeBelow,
+} from '../core/document.js';
 import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import { normalizeAngle } from '../view2d/tools2d.js';
@@ -91,10 +93,8 @@ export function initPropertiesPanel(body, title) {
   function renderDocument() {
     title.textContent = 'Project';
     section('Build plate');
-    const setPlate = (patch) => {
-      setState({ plate: { ...appState.plate, ...patch } });
-      changeDoc(() => {}); // plate size is saved in the project, so it counts as a change
-    };
+    // Plate size is saved in the project, so it is an undoable document change.
+    const setPlate = (patch) => changeDoc(() => setState({ plate: { ...appState.plate, ...patch } }));
     row(
       numField('Width', appState.plate.width, (v) => setPlate({ width: v }), { min: 20, max: 1000, step: 1 }),
       numField('Depth', appState.plate.depth, (v) => setPlate({ depth: v }), { min: 20, max: 1000, step: 1 }),
@@ -158,9 +158,65 @@ export function initPropertiesPanel(body, title) {
       row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
     }
 
+    renderHeight([s]);
+
     section('Filament');
     colorRow(s.colorId);
     row(checkbox('Visible', s.visible, (v) => updateShapes([s.id], (sh) => { sh.visible = v; })));
+  }
+
+  // Height in 3D: what the shape sits on, its base height and its thickness.
+  function renderHeight(shapes) {
+    section('Height (3D)');
+    const heights = resolveHeights();
+    const ids = shapes.map((s) => s.id);
+    if (shapes.length === 1) {
+      const s = shapes[0];
+      const sitsWrap = document.createElement('label');
+      sitsWrap.className = 'field wide';
+      sitsWrap.title = 'A shape sitting on another starts at its top and moves up and down with it';
+      const span = document.createElement('span');
+      span.textContent = 'Sits on';
+      const select = document.createElement('select');
+      select.className = 'palette-select';
+      select.add(new Option('Build plate', ''));
+      const blocked = dependentsOf(s.id);
+      for (let i = appState.doc.shapes.length - 1; i >= 0; i--) {
+        const o = appState.doc.shapes[i];
+        if (o.id === s.id || blocked.has(o.id)) continue;
+        select.add(new Option(o.name, o.id));
+      }
+      select.value = s.restsOn || '';
+      select.addEventListener('change', () => updateShapes([s.id], (sh) => {
+        sh.restsOn = select.value || null;
+        if (!sh.restsOn) sh.z = 0;
+      }));
+      sitsWrap.append(span, select);
+      row(sitsWrap);
+      const base = heights.get(s.id) ?? 0;
+      const baseField = numField('Base', base, (v) => updateShapes([s.id], (sh) => { sh.z = v; }), {
+        min: 0, title: s.restsOn ? 'Set by the shape it sits on' : 'Height above the build plate',
+      });
+      if (s.restsOn) baseField.querySelector('input').disabled = true;
+      row(baseField, numField('Thickness', s.thickness, (v) => updateShapes([s.id], (sh) => { sh.thickness = v; }), { min: 0.1, max: 500 }));
+      const top = document.createElement('p');
+      top.className = 'hint small';
+      top.textContent = `Top at ${fmt(base + s.thickness)} mm`;
+      body.appendChild(top);
+    } else {
+      const same = shapes.every((s) => s.thickness === shapes[0].thickness);
+      const field = numField('Thickness', same ? shapes[0].thickness : 0, (v) => updateShapes(ids, (sh) => { sh.thickness = v; }), { min: 0.1, max: 500 });
+      if (!same) field.querySelector('input').placeholder = 'mixed';
+      if (!same) field.querySelector('input').value = '';
+      row(field);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mini-btn';
+    btn.textContent = 'Sit on shape below';
+    btn.title = 'Rest on the topmost shape under the centre (or the plate if there is none)';
+    btn.addEventListener('click', sitOnShapeBelow);
+    row(btn);
   }
 
   function renderMulti(shapes) {
@@ -186,6 +242,8 @@ export function initPropertiesPanel(body, title) {
       numField('Height', h, (v) => { const f = v / h; scaleAll(lock ? f : 1, f); }, { min: 0.1 }),
     );
     row(checkbox('Lock proportions', lock, (v) => setState({ lockProportions: v })));
+
+    renderHeight(shapes);
 
     section('Filament');
     const colors = new Set(shapes.map((s) => s.colorId));

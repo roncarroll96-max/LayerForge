@@ -30,5 +30,6 @@ function request(type, payload = {}) {
 
 export const cad = {
   init: () => request('init'),
-  buildTest: () => request('buildTest'),
+  // shapes: plain shape objects with resolved base height `z`; quality: 'preview' | 'export'
+  buildModel: (shapes, quality = 'preview') => request('buildModel', { shapes, quality }),
 };

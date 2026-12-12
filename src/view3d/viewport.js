@@ -26,8 +26,11 @@ export function createViewport(container, plate) {
   sun.position.set(-150, -250, 400);
   scene.add(sun);
 
-  scene.add(makeBuildPlate(plate));
+  let plateObj = makeBuildPlate(plate);
+  scene.add(plateObj);
   scene.add(makeAxes(30));
+  let currentPlate = plate;
+  let xray = false;
 
   const partsGroup = new THREE.Group();
   scene.add(partsGroup);
@@ -65,14 +68,55 @@ export function createViewport(container, plate) {
       g.setIndex(new THREE.BufferAttribute(p.triangles, 1));
       const color = colorLookup(p.colorId) || '#cccccc';
       const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05 });
+      applyXray(mat);
       partsGroup.add(new THREE.Mesh(g, mat));
     }
     log.info(`showing ${parts.length} part(s)`);
     requestRender();
   }
 
+  // X-ray: see-through parts, so hidden layers inside the model are visible.
+  function applyXray(mat) {
+    mat.transparent = xray;
+    mat.opacity = xray ? 0.35 : 1;
+    mat.depthWrite = !xray;
+    mat.needsUpdate = true;
+  }
+  function setXray(on) {
+    xray = on;
+    for (const child of partsGroup.children) applyXray(child.material);
+    requestRender();
+  }
+
+  function setPlate(p) {
+    scene.remove(plateObj);
+    plateObj.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+    plateObj = makeBuildPlate(p);
+    scene.add(plateObj);
+    currentPlate = p;
+    requestRender();
+  }
+
+  // Standard views, framed on the parts (or the whole plate when empty).
+  function setView(name) {
+    const box = new THREE.Box3().setFromObject(partsGroup);
+    if (box.isEmpty()) box.set(new THREE.Vector3(-currentPlate.width / 2, -currentPlate.depth / 2, 0), new THREE.Vector3(currentPlate.width / 2, currentPlate.depth / 2, 1));
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 10);
+    const dist = radius / Math.sin((camera.fov * Math.PI) / 360) * 1.1;
+    const dirs = {
+      top: [0, -0.001, 1], front: [0, -1, 0.001], right: [1, 0, 0.001], iso: [-0.55, -0.8, 0.65],
+    };
+    const d = new THREE.Vector3(...(dirs[name] || dirs.iso)).normalize();
+    controls.target.copy(center);
+    camera.position.copy(center).addScaledVector(d, dist);
+    camera.lookAt(center);
+    controls.update();
+    requestRender();
+  }
+
   requestRender();
-  return { setParts, requestRender };
+  return { setParts, requestRender, setXray, setPlate, setView };
 }
 
 function makeBuildPlate({ width, depth }) {

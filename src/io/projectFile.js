@@ -1,10 +1,13 @@
 // LayerForge project files (.lfp): plain JSON, so they're easy to back up, share and inspect.
+// Version 2 (0.3) adds heights, stacking and groups; version 1 files open with default heights.
 import { appState, blankDocument } from '../core/appState.js';
 import { colorsToEmbed } from '../core/colors.js';
+import { DEFAULT_BASE_THICKNESS } from '../core/document.js';
 
 export const FORMAT = 'layerforge-project';
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path']);
+const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
 export function serializeProject(doc) {
   return JSON.stringify({
@@ -14,11 +17,12 @@ export function serializeProject(doc) {
     savedAt: new Date().toISOString(),
     plate: appState.plate,
     colors: colorsToEmbed(doc),
+    groups: doc.groups,
     shapes: doc.shapes,
   }, null, 2);
 }
 
-// Returns { doc, plate } or throws an Error with a message suitable for the user.
+// Returns { doc, plate, skipped } or throws an Error with a message suitable for the user.
 export function parseProject(text, fileName = 'Untitled') {
   let data;
   try {
@@ -32,6 +36,7 @@ export function parseProject(text, fileName = 'Untitled') {
   }
   if (!Array.isArray(data.shapes)) throw new Error('The project file is damaged: it has no shape list.');
 
+  const groups = data.groups && typeof data.groups === 'object' ? data.groups : {};
   const shapes = [];
   const skipped = [];
   for (const s of data.shapes) {
@@ -44,16 +49,24 @@ export function parseProject(text, fileName = 'Untitled') {
       name: String(s.name || s.type),
       type: s.type,
       x: s.x, y: s.y, width: s.width, height: s.height,
-      rotation: Number.isFinite(s.rotation) ? s.rotation : 0,
+      rotation: num(s.rotation, 0),
       colorId: String(s.colorId || 'gray'),
       visible: s.visible !== false,
+      z: num(s.z, 0),
+      thickness: num(s.thickness, DEFAULT_BASE_THICKNESS),
+      restsOn: s.restsOn ? String(s.restsOn) : null,
+      groupId: s.groupId && groups[s.groupId] ? String(s.groupId) : null,
       params: s.params && typeof s.params === 'object' ? s.params : {},
     });
   }
+  // Drop links to shapes that didn't load.
+  const ids = new Set(shapes.map((s) => s.id));
+  for (const s of shapes) if (s.restsOn && !ids.has(s.restsOn)) s.restsOn = null;
 
   const doc = blankDocument();
   doc.name = fileName.replace(/\.lfp$/i, '');
   doc.shapes = shapes;
+  doc.groups = groups;
   doc.embeddedColors = data.colors && typeof data.colors === 'object' ? data.colors : {};
   const plate = data.plate && Number.isFinite(data.plate.width) && Number.isFinite(data.plate.depth)
     ? { width: data.plate.width, depth: data.plate.depth }

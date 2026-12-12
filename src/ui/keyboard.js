@@ -2,6 +2,7 @@
 import { appState, setState } from '../core/appState.js';
 import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
+  undo, redo, groupSelected, ungroupSelected,
 } from '../core/document.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
 import { isTyping } from '../view2d/canvas2d.js';
@@ -17,12 +18,15 @@ export function initKeyboard({ fileCommands, view2d }) {
     // File shortcuts work in every mode.
     if (ctrl && k === 's') { e.preventDefault(); e.shiftKey ? fileCommands.saveAs() : fileCommands.save(); return; }
     if (ctrl && k === 'o') { e.preventDefault(); fileCommands.open(); return; }
+    if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
 
     if (appState.mode !== 'design2d') return;
     if (view2d.tools.key(e)) { e.preventDefault(); return; }
 
     if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }
     if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? ungroupSelected() : groupSelected(); return; }
     if (ctrl) return;
 
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }

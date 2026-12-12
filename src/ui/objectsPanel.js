@@ -1,8 +1,10 @@
 // Left objects list: top of the list = top of the stack. Click selects, Shift/Ctrl+click adds,
-// double-click renames, the eye shows/hides.
+// double-click renames, the eye shows/hides. Groups show as a header with their shapes indented;
+// click the header to select the whole group, or a shape inside it to select just that shape.
 import { appState, subscribe } from '../core/appState.js';
 import {
   setSelection, toggleInSelection, updateShapes, reorderSelected, duplicateSelected, deleteSelected,
+  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc,
 } from '../core/document.js';
 import { colorHex } from '../core/colors.js';
 
@@ -11,12 +13,14 @@ const EYE_SHUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 1
 
 export function initObjectsPanel(list, toolbar) {
   const actions = [
-    ['Raise', 'Move up one in the stack (Page Up)', () => reorderSelected(1)],
-    ['Lower', 'Move down one in the stack (Page Down)', () => reorderSelected(-1)],
-    ['Duplicate', 'Duplicate (Ctrl+D)', duplicateSelected],
-    ['Delete', 'Delete (Delete key)', deleteSelected],
+    ['Raise', 'Move up one in the stack (Page Up)', () => reorderSelected(1), 1],
+    ['Lower', 'Move down one in the stack (Page Down)', () => reorderSelected(-1), 1],
+    ['Group', 'Group the selected shapes so they select and move together (Ctrl+G)', groupSelected, 2],
+    ['Ungroup', 'Ungroup (Ctrl+Shift+G)', ungroupSelected, 'grouped'],
+    ['Duplicate', 'Duplicate (Ctrl+D)', duplicateSelected, 1],
+    ['Delete', 'Delete (Delete key)', deleteSelected, 1],
   ];
-  const actionButtons = actions.map(([label, title, fn]) => {
+  const actionButtons = actions.map(([label, title, fn, needs]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'mini-btn';
@@ -24,76 +28,121 @@ export function initObjectsPanel(list, toolbar) {
     b.title = title;
     b.addEventListener('click', fn);
     toolbar.appendChild(b);
-    return b;
+    return { b, needs };
   });
 
-  let renaming = null;
+  let renaming = null; // shape id or `group:<id>`
+
+  function eyeButton(visible, label, onToggle) {
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'eye-btn';
+    eye.innerHTML = visible ? EYE_OPEN : EYE_SHUT;
+    eye.title = visible ? `Hide ${label}` : `Show ${label}`;
+    eye.addEventListener('click', (e) => { e.stopPropagation(); onToggle(); });
+    return eye;
+  }
+
+  function nameLabel(key, text, onSave) {
+    if (renaming !== key) {
+      const span = document.createElement('span');
+      span.className = 'obj-name';
+      span.textContent = text;
+      span.title = 'Click to select · Shift/Ctrl+click to add · double-click to rename';
+      return span;
+    }
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'rename-input';
+    input.value = text;
+    const done = (save) => {
+      if (renaming !== key) return;
+      renaming = null;
+      const v = input.value.trim();
+      if (save && v && v !== text) onSave(v);
+      else render();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') done(true);
+      if (e.key === 'Escape') done(false);
+      e.stopPropagation();
+    });
+    input.addEventListener('blur', () => done(true));
+    queueMicrotask(() => { input.focus(); input.select(); });
+    return input;
+  }
+
+  function shapeRow(s, sel, indented) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'obj-row';
+    rowEl.classList.toggle('selected', sel.has(s.id));
+    rowEl.classList.toggle('hidden-shape', !s.visible);
+    rowEl.classList.toggle('indented', indented);
+    const dot = document.createElement('span');
+    dot.className = 'color-dot';
+    dot.style.background = colorHex(s.colorId);
+    const label = nameLabel(s.id, s.name, (v) => updateShapes([s.id], (sh) => { sh.name = v; }));
+    const eye = eyeButton(s.visible, s.name, () => updateShapes([s.id], (sh) => { sh.visible = !sh.visible; }));
+    rowEl.append(dot, label, eye);
+    rowEl.addEventListener('click', (e) => {
+      if (renaming) return;
+      if (e.shiftKey || e.ctrlKey) toggleInSelection(s.id);
+      else setSelection([s.id]);
+    });
+    rowEl.addEventListener('dblclick', () => { renaming = s.id; render(); });
+    return rowEl;
+  }
+
+  function groupRow(groupId, sel) {
+    const g = appState.doc.groups[groupId] || { name: 'Group' };
+    const members = groupMembers(groupId);
+    const shapes = appState.doc.shapes.filter((s) => members.includes(s.id));
+    const allVisible = shapes.every((s) => s.visible);
+    const rowEl = document.createElement('div');
+    rowEl.className = 'obj-row group-row';
+    rowEl.classList.toggle('selected', members.every((id) => sel.has(id)));
+    const icon = document.createElement('span');
+    icon.className = 'group-icon';
+    icon.textContent = '▾';
+    const label = nameLabel(`group:${groupId}`, g.name, (v) => renameGroup(groupId, v));
+    const eye = eyeButton(allVisible, g.name, () => changeDoc((doc) => {
+      for (const s of doc.shapes) if (members.includes(s.id)) s.visible = !allVisible;
+    }));
+    rowEl.append(icon, label, eye);
+    rowEl.addEventListener('click', (e) => {
+      if (renaming) return;
+      if (e.shiftKey || e.ctrlKey) toggleInSelection(members);
+      else setSelection(members);
+    });
+    rowEl.addEventListener('dblclick', () => { renaming = `group:${groupId}`; render(); });
+    return rowEl;
+  }
 
   function render() {
     const sel = new Set(appState.selection);
-    for (const b of actionButtons) b.disabled = !sel.size;
+    const selShapes = appState.doc.shapes.filter((s) => sel.has(s.id));
+    for (const { b, needs } of actionButtons) {
+      b.disabled = needs === 'grouped' ? !selShapes.some((s) => s.groupId) : sel.size < needs;
+    }
     list.replaceChildren();
     const shapes = appState.doc.shapes;
     if (!shapes.length) {
       list.innerHTML = '<p class="empty-note">No shapes yet. Pick a drawing tool on the left of the design view.</p>';
       return;
     }
+    const shownGroups = new Set();
     for (let i = shapes.length - 1; i >= 0; i--) {
       const s = shapes[i];
-      const rowEl = document.createElement('div');
-      rowEl.className = 'obj-row';
-      rowEl.classList.toggle('selected', sel.has(s.id));
-      rowEl.classList.toggle('hidden-shape', !s.visible);
-
-      const dot = document.createElement('span');
-      dot.className = 'color-dot';
-      dot.style.background = colorHex(s.colorId);
-
-      let label;
-      if (renaming === s.id) {
-        label = document.createElement('input');
-        label.type = 'text';
-        label.className = 'rename-input';
-        label.value = s.name;
-        const done = (save) => {
-          if (renaming !== s.id) return;
-          renaming = null;
-          const v = label.value.trim();
-          if (save && v && v !== s.name) updateShapes([s.id], (sh) => { sh.name = v; });
-          else render();
-        };
-        label.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') done(true);
-          if (e.key === 'Escape') done(false);
-          e.stopPropagation();
-        });
-        label.addEventListener('blur', () => done(true));
-        queueMicrotask(() => { label.focus(); label.select(); });
+      if (s.groupId && appState.doc.groups[s.groupId]) {
+        if (shownGroups.has(s.groupId)) continue;
+        shownGroups.add(s.groupId);
+        list.appendChild(groupRow(s.groupId, sel));
+        for (let j = shapes.length - 1; j >= 0; j--) {
+          if (shapes[j].groupId === s.groupId) list.appendChild(shapeRow(shapes[j], sel, true));
+        }
       } else {
-        label = document.createElement('span');
-        label.className = 'obj-name';
-        label.textContent = s.name;
-        label.title = 'Click to select · Shift/Ctrl+click to add · double-click to rename';
+        list.appendChild(shapeRow(s, sel, false));
       }
-
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'eye-btn';
-      eye.innerHTML = s.visible ? EYE_OPEN : EYE_SHUT;
-      eye.title = s.visible ? `Hide ${s.name}` : `Show ${s.name}`;
-      eye.addEventListener('click', (e) => {
-        e.stopPropagation();
-        updateShapes([s.id], (sh) => { sh.visible = !sh.visible; });
-      });
-
-      rowEl.append(dot, label, eye);
-      rowEl.addEventListener('click', (e) => {
-        if (renaming) return;
-        if (e.shiftKey || e.ctrlKey) toggleInSelection(s.id);
-        else setSelection([s.id]);
-      });
-      rowEl.addEventListener('dblclick', () => { renaming = s.id; render(); });
-      list.appendChild(rowEl);
     }
   }
 

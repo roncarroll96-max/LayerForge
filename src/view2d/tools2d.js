@@ -5,6 +5,7 @@
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
   addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
+  withGroups, beginGesture, endGesture,
 } from '../core/document.js';
 import { worldOutline, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, isClosed, DEG } from '../core/geometry.js';
 import { createLogger } from '../core/log.js';
@@ -18,7 +19,7 @@ const DRAG_START_PX = 3;
 const DEFAULT_SIZE = 20; // mm, used when you click without dragging
 
 export const TOOL_INFO = {
-  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it · drag to move · drag the handles to resize or rotate · drag on empty space to box-select' },
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; pick one in the Objects list) · drag to move · handles resize or rotate · drag on empty space to box-select' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
   ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle' },
@@ -123,6 +124,7 @@ export function createTools(view) {
     const hit = handleAt(world);
     if (hit) {
       const shapes = selectedShapes();
+      beginGesture();
       drag = {
         kind: hit.kind, frame: hit.frame, h: hit.h, start: world,
         orig: new Map(shapes.map((s) => [s.id, structuredClone(s)])),
@@ -133,8 +135,11 @@ export function createTools(view) {
     const shape = shapeAt(world);
     const additive = e.shiftKey || e.ctrlKey;
     if (shape) {
-      if (additive) { toggleInSelection(shape.id); return; }
-      if (!appState.selection.includes(shape.id)) setSelection([shape.id]);
+      // Clicking a grouped shape on the canvas selects its whole group.
+      const unit = withGroups([shape.id]);
+      if (additive) { toggleInSelection(unit); return; }
+      if (!appState.selection.includes(shape.id)) setSelection(unit);
+      beginGesture();
       drag = {
         kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: shape.id,
         orig: new Map(selectedShapes().map((s) => [s.id, { x: s.x, y: s.y }])),
@@ -178,9 +183,11 @@ export function createTools(view) {
 
   function selectUp() {
     // A plain click (no drag) on a shape inside a multi-selection selects just that shape.
-    if (drag?.kind === 'move' && !drag.started && appState.selection.length > 1) {
-      setSelection([drag.clickedId]);
+    if (drag?.kind === 'move' && !drag.started) {
+      const unit = withGroups([drag.clickedId]);
+      if (appState.selection.length > unit.length) setSelection(unit);
     }
+    endGesture();
     if (drag?.kind === 'marquee') {
       const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
       const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
@@ -190,7 +197,7 @@ export function createTools(view) {
           const b = shapesBBox([s]);
           return b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY;
         }).map((s) => s.id);
-        setSelection([...drag.base, ...hits]);
+        setSelection([...drag.base, ...withGroups(hits)]);
       }
     }
     drag = null;
@@ -400,7 +407,7 @@ export function createTools(view) {
       if (e.key === 'Backspace') { draw.pts.pop(); if (!draw.pts.length) draw = null; view.requestRender(); return true; }
     }
     if (e.key === 'Escape') {
-      if (draw || drag) { draw = null; drag = null; view.requestRender(); return true; }
+      if (draw || drag) { draw = null; drag = null; endGesture(); view.requestRender(); return true; }
       if (appState.tool !== 'select') { setTool('select'); return true; }
       if (appState.selection.length) { setSelection([]); return true; }
     }

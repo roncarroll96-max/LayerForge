@@ -33,9 +33,9 @@
         <button type="button" role="tab" class="mode-tab" data-mode="view3d" title="See and edit the stacked 3D result">3D</button>
       </div>
       <div class="topbar-spacer"></div>
-      <button type="button" class="action-btn" id="btnUndo" disabled title="Undo (Ctrl+Z), coming in 0.3">Undo</button>
-      <button type="button" class="action-btn" id="btnRedo" disabled title="Redo (Ctrl+Y), coming in 0.3">Redo</button>
-      <button type="button" class="action-btn primary" disabled title="Export a multi-color 3MF, coming in 0.3">Export 3MF</button>
+      <button type="button" class="action-btn" id="btnUndo" disabled title="Undo (Ctrl+Z)">Undo</button>
+      <button type="button" class="action-btn" id="btnRedo" disabled title="Redo (Ctrl+Y)">Redo</button>
+      <button type="button" class="action-btn primary" id="btnExport" title="Export a multi-color 3MF for OrcaSlicer, ElegooSlicer or Bambu Studio (one part per filament color)">Export 3MF</button>
     </header>
 
     <aside class="panel panel-left" aria-label="Objects">
@@ -57,6 +57,13 @@
       </section>
       <section class="view" data-view="view3d" aria-label="3D view">
         <div id="viewport3d"></div>
+        <div class="view-bar" id="viewBar" role="toolbar" aria-label="3D view controls">
+          <button type="button" class="mini-btn" data-view3d="iso" title="3D view, framed on the model">3D</button>
+          <button type="button" class="mini-btn" data-view3d="top" title="Look straight down">Top</button>
+          <button type="button" class="mini-btn" data-view3d="front" title="Look from the front">Front</button>
+          <button type="button" class="mini-btn" data-view3d="right" title="Look from the right side">Side</button>
+          <label class="mini-check" title="See through the parts to check hidden layers"><input type="checkbox" id="xrayToggle"> X-ray</label>
+        </div>
       </section>
     </main>
 
@@ -65,12 +72,13 @@
         <div class="panel-header" id="propsTitle">Properties</div>
         <div class="panel-body" id="propsPanel"></div>
       </div>
-      <div class="side-section" data-for="view3d revolve">
-        <div class="panel-header">Engine test</div>
+      <div class="side-section" data-for="view3d">
+        <div class="panel-header">3D preview</div>
         <div class="panel-body">
-          <p class="hint">Builds a sample part with the exact CAD engine: a rounded plate with a keychain hole, filleted top edges and a raised second-color layer. Your own shapes appear in 3D from 0.3.</p>
-          <button type="button" class="action-btn wide" id="btnBuildTest" disabled>Build test part</button>
-          <dl class="stats" id="engineStats"></dl>
+          <p class="hint">Your design built by the exact CAD engine. Each shape stands at its height and thickness; where colors overlap at the same height, the shape higher in the stack wins. Drag to orbit, scroll to zoom.</p>
+          <dl class="stats" id="previewStats"></dl>
+          <div id="previewProblems"></div>
+          <button type="button" class="action-btn primary wide" id="btnExport2">Export 3MF</button>
         </div>
       </div>
     </aside>

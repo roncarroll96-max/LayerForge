@@ -6,6 +6,7 @@ export function blankDocument() {
   return {
     name: 'Untitled',
     shapes: [],          // bottom-most first
+    groups: {},          // groupId -> { name }
     embeddedColors: {},  // custom colors carried inside an opened project file
     fileHandle: null,    // where Save writes (File System Access API), if known
     dirty: false,
@@ -20,10 +21,13 @@ export const appState = {
 
   doc: blankDocument(),
   docVersion: 0,           // bumps on every document change
+  historyVersion: 0,       // bumps when undo/redo availability may have changed
   selection: [],           // selected shape ids
   tool: 'select',
   snap: { enabled: true, step: 1 }, // mm
   lockProportions: true,
+
+  preview: { status: 'idle', shapes: 0, colors: 0, triangles: 0, buildMs: 0, problems: [] },
 
   currentFilament: 'orange',
   activePalette: 'inland-pla',
