@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.vite/
+
+# Reference material from easyCAD3D (not ours to publish)
+Documentation.docx
+easycad3d-*.jpg
+reference/

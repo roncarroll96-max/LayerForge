@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LayerForge</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">LayerForge</span>
+        <span class="brand-version" id="appVersion"></span>
+      </div>
+      <nav class="menu" aria-label="Main menu">
+        <button type="button" class="menu-btn" disabled title="File menu (coming in 0.2)">File</button>
+      </nav>
+      <div class="mode-tabs" role="tablist" aria-label="Editing mode">
+        <button type="button" role="tab" class="mode-tab" data-mode="design2d" title="Draw and color flat shapes in mm">2D Design</button>
+        <button type="button" role="tab" class="mode-tab" data-mode="revolve" title="Spin or sweep a 2D profile into 3D">Revolve / Sweep</button>
+        <button type="button" role="tab" class="mode-tab" data-mode="view3d" title="See and edit the stacked 3D result">3D</button>
+      </div>
+      <div class="topbar-spacer"></div>
+      <button type="button" class="action-btn" id="btnUndo" disabled title="Undo (Ctrl+Z), coming in 0.3">Undo</button>
+      <button type="button" class="action-btn" id="btnRedo" disabled title="Redo (Ctrl+Y), coming in 0.3">Redo</button>
+      <button type="button" class="action-btn primary" disabled title="Export a multi-color 3MF, coming in 0.3">Export 3MF</button>
+    </header>
+
+    <aside class="panel panel-left" aria-label="Objects">
+      <div class="panel-header">Objects</div>
+      <div class="panel-body" id="objectsList">
+        <p class="empty-note">No shapes yet. Drawing tools arrive in 0.2.</p>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <section class="view" data-view="design2d" aria-label="2D design view">
+        <canvas id="canvas2d"></canvas>
+      </section>
+      <section class="view" data-view="revolve" aria-label="Revolve and sweep view">
+        <div class="placeholder">
+          <h2>Revolve / Sweep</h2>
+          <p>Spin a 2D profile around an axis, or sweep it along a path. Planned for Milestone D (0.7–0.9).</p>
+        </div>
+      </section>
+      <section class="view" data-view="view3d" aria-label="3D view">
+        <div id="viewport3d"></div>
+      </section>
+    </main>
+
+    <aside class="panel panel-right" aria-label="Tool options">
+      <div class="panel-header">Engine test</div>
+      <div class="panel-body">
+        <p class="hint">Builds a sample part with the exact CAD engine: a rounded plate with a keychain hole, filleted top edges and a raised second-color layer.</p>
+        <button type="button" class="action-btn wide" id="btnBuildTest" disabled>Build test part</button>
+        <dl class="stats" id="engineStats"></dl>
+      </div>
+    </aside>
+
+    <footer class="palette-bar" aria-label="Filament colors">
+      <span class="palette-label">Filament</span>
+      <div class="swatches" id="swatches"></div>
+      <div class="status" id="statusText" role="status">Starting…</div>
+    </footer>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
