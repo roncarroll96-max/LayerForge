@@ -15,6 +15,8 @@ export const TYPE_LABELS = {
   line: 'Line',
   region: 'Shape',
   text: 'Text',
+  mesh: 'Model',
+  silhouette: 'Silhouette',
   union: 'Union',
   difference: 'Difference',
   intersection: 'Intersection',
@@ -165,16 +167,33 @@ function shapeUnder(pt, exclude = new Set()) {
 }
 
 // ---------- selection and groups ----------
-export function groupMembers(groupId) {
-  return appState.doc.shapes.filter((s) => s.groupId === groupId).map((s) => s.id);
+// Groups can sit inside other groups: doc.groups[id] = { name, parentId }. A shape's groupId is
+// its innermost group. Canvas clicks pick the outermost group; the Objects list can pick any level.
+
+// The group and every group around it, innermost first.
+export function groupChain(groupId, groups = appState.doc.groups) {
+  const out = [];
+  let g = groupId;
+  while (g && groups[g] && !out.includes(g)) { out.push(g); g = groups[g].parentId; }
+  return out;
 }
 
-// Expands ids so a grouped shape brings its whole group (canvas clicks use this).
+export function topGroupId(shape, groups = appState.doc.groups) {
+  const chain = groupChain(shape?.groupId, groups);
+  return chain.length ? chain[chain.length - 1] : null;
+}
+
+// Every shape inside the group, at any depth.
+export function groupMembers(groupId, doc = appState.doc) {
+  return doc.shapes.filter((s) => groupChain(s.groupId, doc.groups).includes(groupId)).map((s) => s.id);
+}
+
+// Expands ids so a grouped shape brings its whole outermost group (canvas clicks use this).
 export function withGroups(ids) {
   const out = new Set(ids);
   for (const id of ids) {
-    const s = getShape(id);
-    if (s?.groupId) for (const m of groupMembers(s.groupId)) out.add(m);
+    const top = topGroupId(getShape(id));
+    if (top) for (const m of groupMembers(top)) out.add(m);
   }
   return [...out];
 }
@@ -195,39 +214,117 @@ export function selectAll() {
   setSelection(appState.doc.shapes.filter((s) => s.visible).map((s) => s.id));
 }
 
+// The pieces the selection is made of: for each selected shape, the outermost group around it
+// that is selected completely, or the shape itself. Returns [{ groupId } | { shapeId }].
+function selectionUnitsOf(doc, ids) {
+  const sel = new Set(ids);
+  const full = new Map();
+  const isFull = (g) => {
+    if (!full.has(g)) full.set(g, groupMembers(g, doc).every((m) => sel.has(m)));
+    return full.get(g);
+  };
+  const units = new Map();
+  for (const s of doc.shapes) {
+    if (!sel.has(s.id)) continue;
+    let unit = null;
+    for (const g of groupChain(s.groupId, doc.groups)) if (isFull(g)) unit = g;
+    const key = unit ? `g:${unit}` : `s:${s.id}`;
+    if (!units.has(key)) units.set(key, unit ? { groupId: unit } : { shapeId: s.id });
+  }
+  return [...units.values()];
+}
+
+// Where a new shape made from the selection belongs: inside the group when the selection is one
+// whole group, otherwise in the group all selected pieces share (or none).
+export function groupForNewShape(ids = appState.selection) {
+  const doc = appState.doc;
+  const units = selectionUnitsOf(doc, ids);
+  if (units.length === 1 && units[0].groupId) return units[0].groupId;
+  const parentOf = (u) => (u.groupId ? doc.groups[u.groupId].parentId : doc.shapes.find((s) => s.id === u.shapeId).groupId) || null;
+  const parents = new Set(units.map(parentOf));
+  return parents.size === 1 ? [...parents][0] : null;
+}
+
+function freeGroupName(base = 'Group') {
+  const used = new Set(Object.values(appState.doc.groups).map((g) => g.name));
+  let n = 1;
+  while (used.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
+// Selected groups go inside the new group as they are, so groups can be nested.
 export function groupSelected() {
   const ids = appState.selection;
   if (ids.length < 2) return;
   const id = newId('g');
-  const used = new Set(Object.values(appState.doc.groups).map((g) => g.name));
-  let n = 1;
-  while (used.has(`Group ${n}`)) n++;
+  const name = freeGroupName();
   changeDoc((doc) => {
-    doc.groups[id] = { name: `Group ${n}` };
-    for (const s of doc.shapes) if (ids.includes(s.id)) s.groupId = id;
+    const units = selectionUnitsOf(doc, ids);
+    if (units.length < 2) return;
+    // Parent of each unit; if they all share one, the new group goes inside it.
+    const parentOf = (u) => (u.groupId ? doc.groups[u.groupId].parentId : doc.shapes.find((s) => s.id === u.shapeId).groupId) || null;
+    const parents = new Set(units.map(parentOf));
+    doc.groups[id] = { name, parentId: parents.size === 1 ? [...parents][0] : null };
+    for (const u of units) {
+      if (u.groupId) doc.groups[u.groupId].parentId = id;
+      else doc.shapes.find((s) => s.id === u.shapeId).groupId = id;
+    }
     pruneGroups(doc);
   });
 }
 
+// Undoes one level: the outermost fully selected groups open up and what was inside them moves
+// up a level. With only part of a group selected, that group opens up.
 export function ungroupSelected() {
-  const groups = new Set(selectedShapes().map((s) => s.groupId).filter(Boolean));
-  if (!groups.size) return;
+  const ids = appState.selection;
+  if (!selectedShapes().some((s) => s.groupId)) return;
   changeDoc((doc) => {
-    for (const s of doc.shapes) if (groups.has(s.groupId)) s.groupId = null;
+    let targets = selectionUnitsOf(doc, ids).filter((u) => u.groupId).map((u) => u.groupId);
+    if (!targets.length) {
+      const sel = new Set(ids);
+      targets = [...new Set(doc.shapes.filter((s) => sel.has(s.id) && s.groupId).map((s) => s.groupId))];
+    }
+    for (const g of targets) dissolveGroup(doc, g);
     pruneGroups(doc);
   });
+}
+
+function dissolveGroup(doc, g) {
+  const parent = doc.groups[g]?.parentId || null;
+  for (const s of doc.shapes) if (s.groupId === g) s.groupId = parent;
+  for (const other of Object.values(doc.groups)) if (other.parentId === g) other.parentId = parent;
+  delete doc.groups[g];
 }
 
 export function renameGroup(groupId, name) {
   changeDoc((doc) => { if (doc.groups[groupId]) doc.groups[groupId].name = name; });
 }
 
-// Groups with fewer than two members disappear.
-function pruneGroups(doc) {
-  const counts = {};
-  for (const s of doc.shapes) if (s.groupId) counts[s.groupId] = (counts[s.groupId] || 0) + 1;
-  for (const s of doc.shapes) if (s.groupId && counts[s.groupId] < 2) s.groupId = null;
-  for (const id of Object.keys(doc.groups)) if (!(counts[id] >= 2)) delete doc.groups[id];
+// Tidies groups: links to missing groups or loops are cut, shapes pointing at missing groups
+// leave them, and a group with fewer than two things directly inside it opens up.
+export function pruneGroups(doc) {
+  const groups = doc.groups;
+  for (const [id, g] of Object.entries(groups)) {
+    if (!g.parentId || !groups[g.parentId]) { g.parentId = null; continue; }
+    // A loop: walking up comes back here.
+    let p = g.parentId;
+    const seen = new Set([id]);
+    while (p && groups[p]) {
+      if (seen.has(p)) { g.parentId = null; break; }
+      seen.add(p);
+      p = groups[p].parentId;
+    }
+  }
+  for (const s of doc.shapes) if (s.groupId && !groups[s.groupId]) s.groupId = null;
+  for (let changed = true; changed;) {
+    changed = false;
+    const counts = {};
+    for (const s of doc.shapes) if (s.groupId) counts[s.groupId] = (counts[s.groupId] || 0) + 1;
+    for (const g of Object.values(groups)) if (g.parentId) counts[g.parentId] = (counts[g.parentId] || 0) + 1;
+    for (const id of Object.keys(groups)) {
+      if ((counts[id] || 0) < 2) { dissolveGroup(doc, id); changed = true; break; }
+    }
+  }
 }
 
 // ---------- shape edits ----------
@@ -321,8 +418,17 @@ export function duplicateSelected() {
   const src = selectedShapes();
   if (!src.length) return;
   const idMap = new Map(src.map((s) => [s.id, newId()]));
+  // Groups that are selected completely get copied (with their nesting); copies of shapes from
+  // a partly selected group stay in that group.
+  const groups = appState.doc.groups;
+  const sel = new Set(src.map((s) => s.id));
   const groupMap = new Map();
-  for (const s of src) if (s.groupId && !groupMap.has(s.groupId)) groupMap.set(s.groupId, newId('g'));
+  for (const s of src) {
+    for (const g of groupChain(s.groupId)) {
+      if (!groupMap.has(g) && groupMembers(g).every((m) => sel.has(m))) groupMap.set(g, newId('g'));
+    }
+  }
+  const mapGroup = (g) => (g ? groupMap.get(g) || g : null);
   const copies = src.map((s) => ({
     ...structuredClone(s),
     id: idMap.get(s.id),
@@ -330,11 +436,11 @@ export function duplicateSelected() {
     x: s.x + 5,
     y: s.y - 5,
     restsOn: idMap.get(s.restsOn) || s.restsOn,  // copies stacked together stay stacked
-    groupId: s.groupId ? groupMap.get(s.groupId) : null,
+    groupId: mapGroup(s.groupId),
   }));
   changeDoc((doc) => {
     for (const [oldId, newGroupId] of groupMap) {
-      doc.groups[newGroupId] = { name: `${doc.groups[oldId]?.name || 'Group'} copy` };
+      doc.groups[newGroupId] = { name: `${groups[oldId]?.name || 'Group'} copy`, parentId: mapGroup(groups[oldId]?.parentId) };
     }
     doc.shapes.push(...copies);
     pruneGroups(doc);

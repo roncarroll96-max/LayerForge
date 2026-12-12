@@ -1,5 +1,6 @@
 // Main-thread side of the CAD worker: turns messages into promises.
 import { createLogger } from '../core/log.js';
+import { getMesh } from '../core/meshStore.js';
 
 const log = createLogger('cad');
 const worker = new Worker(new URL('./cadWorker.js', import.meta.url), { type: 'module' });
@@ -14,8 +15,11 @@ worker.onmessage = (ev) => {
   ok ? p.resolve(result) : p.reject(new Error(error));
 };
 
+const sentMeshes = new Set(); // mesh ids the worker already holds
+
 worker.onerror = (ev) => {
   log.error('worker failed', ev.message);
+  sentMeshes.clear();
   for (const p of pending.values()) p.reject(new Error(ev.message || 'CAD worker failed'));
   pending.clear();
 };
@@ -31,5 +35,15 @@ function request(type, payload = {}) {
 export const cad = {
   init: () => request('init'),
   // shapes: plain shape objects with resolved base height `z`; quality: 'preview' | 'export'
-  buildModel: (shapes, quality = 'preview') => request('buildModel', { shapes, quality }),
+  // Mesh data travels once per mesh; later builds only name it.
+  buildModel: (shapes, quality = 'preview') => {
+    const meshes = {};
+    for (const s of shapes) {
+      const id = s.type === 'mesh' ? s.params.meshId : null;
+      if (!id || sentMeshes.has(id) || meshes[id]) continue;
+      const m = getMesh(id);
+      if (m) { meshes[id] = { positions: m.positions, triangles: m.triangles }; sentMeshes.add(id); }
+    }
+    return request('buildModel', { shapes, quality, meshes });
+  },
 };

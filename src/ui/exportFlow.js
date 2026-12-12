@@ -45,7 +45,7 @@ export async function export3MF({ setStatus }) {
 
   if (result.problems.length) {
     const list = result.problems.map((p) => `• ${p.name} ${p.message}`).join('\n');
-    if (!confirm(`Some shapes have problems and may be missing from the print:\n\n${list}\n\nExport anyway?`)) {
+    if (!confirm(`Please check these before printing:\n\n${list}\n\nExport anyway?`)) {
       setStatus('Export cancelled');
       return;
     }

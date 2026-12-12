@@ -9,7 +9,7 @@ const log = createLogger('file');
 const PICKER_TYPES = [{ description: 'LayerForge project', accept: { 'application/json': ['.lfp'] } }];
 const canPick = typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
 
-export function initFileMenu({ setStatus }) {
+export function initFileMenu({ setStatus, onImport }) {
   const btn = document.getElementById('btnFileMenu');
   const menu = document.getElementById('fileMenu');
   const nameEl = document.getElementById('docName');
@@ -142,6 +142,6 @@ export function initFileMenu({ setStatus }) {
     if (appState.doc.dirty) { e.preventDefault(); e.returnValue = ''; }
   });
 
-  const commands = { new: doNew, open: doOpen, save: doSave, saveAs: doSaveAs };
+  const commands = { new: doNew, open: doOpen, save: doSave, saveAs: doSaveAs, import: () => onImport?.() };
   return commands;
 }

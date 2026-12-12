@@ -6,7 +6,8 @@ import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
 import { localOutline, localPieces, worldOutline, isClosed, bboxOfPoints, hasPieces } from '../core/geometry.js';
-import { shapePieces } from '../core/shapeOps.js';
+import { shapePieces, subtractPieces, mergePieces, piecesArea } from '../core/shapeOps.js';
+import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
 const EPS = 1e-4;
@@ -127,62 +128,227 @@ function exportMesh(shape) {
   return { positions: new Float32Array(pos), triangles: new Uint32Array(tris) };
 }
 
+// ---------- imported meshes ----------
+const meshStore = new Map(); // meshId -> { positions, triangles } (local: centred, bottom at 0)
+
+// Local mesh -> world: stretch to the shape's box and height, turn, move.
+function placeMesh(s, local) {
+  const nat = s.params.natural;
+  const kx = s.width / nat.w, ky = s.height / nat.h, kz = s.thickness / nat.d;
+  const a = (s.rotation || 0) * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+  const out = new Float32Array(local.length);
+  for (let i = 0; i < local.length; i += 3) {
+    const x = local[i] * kx, y = local[i + 1] * ky;
+    out[i] = s.x + x * c - y * sn;
+    out[i + 1] = s.y + x * sn + y * c;
+    out[i + 2] = s.z + local[i + 2] * kz;
+  }
+  // A mirrored stretch (negative size) would turn the mesh inside out.
+  return out;
+}
+
+function appendMesh(part, mi) {
+  const base = part.positions.length / 3;
+  const positions = new Float32Array(part.positions.length + mi.positions.length);
+  positions.set(part.positions);
+  positions.set(mi.positions, part.positions.length);
+  const tris = new Uint32Array(part.triangles.length + mi.triangles.length);
+  tris.set(part.triangles);
+  for (let i = 0; i < mi.triangles.length; i++) tris[part.triangles.length + i] = mi.triangles[i] + base;
+  return { positions, triangles: tris };
+}
+
+// Preview: every triangle gets its own corners and face normal, so edges stay crisp.
+function flatShaded(pos, tris) {
+  const vertices = new Float32Array(tris.length * 3);
+  const normals = new Float32Array(tris.length * 3);
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t] * 3, b = tris[t + 1] * 3, c = tris[t + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    for (let k = 0; k < 3; k++) {
+      const src = tris[t + k] * 3, dst = (t + k) * 3;
+      vertices[dst] = pos[src]; vertices[dst + 1] = pos[src + 1]; vertices[dst + 2] = pos[src + 2];
+      normals[dst] = nx; normals[dst + 1] = ny; normals[dst + 2] = nz;
+    }
+  }
+  const triangles = new Uint32Array(tris.length);
+  for (let i = 0; i < triangles.length; i++) triangles[i] = i;
+  return { vertices, normals, triangles };
+}
+
+// ---------- overlapping shapes: trimmed in 2D, height band by height band ----------
+// Where shapes overlap, the one higher in the stack wins. Doing that with exact 3D booleans
+// takes about half a second per pair, which is far too slow for imported art with dozens of
+// overlapping layers. Instead, for each height band (between consecutive shape tops/bottoms)
+// the visible area of every shape is worked out in 2D with Clipper (painter's rule: each shape
+// minus everything above it), areas are merged per color, and each color's area is extruded
+// straight into triangles. Shapes that overlap nothing stay exact CAD solids.
+
+// Closed prism mesh (caps + walls, shared corners) for pieces between z0 and z1.
+function prismMesh(pieces, z0, z1) {
+  const pos = [];
+  const tris = [];
+  const area2 = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a; };
+  for (const pc of pieces) {
+    const outer = area2(pc.outer) < 0 ? pc.outer.slice().reverse() : pc.outer;
+    const holes = pc.holes.map((h) => (area2(h) > 0 ? h.slice().reverse() : h));
+    const rings = [outer, ...holes];
+    const starts = [];
+    for (const ring of rings) {
+      starts.push(pos.length / 3);
+      for (const [x, y] of ring) pos.push(x, y, z0);
+      for (const [x, y] of ring) pos.push(x, y, z1);
+    }
+    // walls: outer counter-clockwise and holes clockwise, so normals point out of the solid
+    rings.forEach((ring, r) => {
+      const n = ring.length, b = starts[r], t = b + n;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        tris.push(b + i, b + j, t + j, b + i, t + j, t + i);
+      }
+    });
+    // caps: triangulate once, map triangle corners back to ring vertices
+    const flatIndex = [];
+    rings.forEach((ring, r) => ring.forEach((_, i) => flatIndex.push([r, i])));
+    const faces = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y))));
+    for (const f of faces) {
+      const [a, b2, c] = f.map((k) => flatIndex[k]);
+      const bot = ([r, i]) => starts[r] + i;
+      const top = ([r, i]) => starts[r] + rings[r].length + i;
+      tris.push(top(a), top(b2), top(c));
+      tris.push(bot(a), bot(c), bot(b2));
+    }
+  }
+  return { positions: new Float32Array(pos), triangles: new Uint32Array(tris) };
+}
+
+const samePieces = (a, b) => piecesArea(subtractPieces(a, b)) + piecesArea(subtractPieces(b, a)) < 1e-6;
+
+// items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, positions, triangles }].
+function bandMeshes(items) {
+  const zs = [...new Set(items.flatMap((it) => [it.z0, it.z1]).map((z) => Math.round(z / EPS) * EPS))].sort((x, y) => x - y);
+  const perColor = new Map(); // colorId -> [{ z0, z1, pieces }] (consecutive identical bands merged)
+  for (let k = 0; k + 1 < zs.length; k++) {
+    const za = zs[k], zb = zs[k + 1];
+    if (zb - za <= EPS) continue;
+    const active = items.filter((it) => it.z0 <= za + EPS && it.z1 >= zb - EPS);
+    if (!active.length) continue;
+    const vis = new Map();
+    let above = [];
+    for (let i = active.length - 1; i >= 0; i--) {
+      const it = active[i];
+      const v = above.length ? subtractPieces(it.pieces, above) : it.pieces;
+      if (v.length) vis.set(it.s.colorId, [...(vis.get(it.s.colorId) || []), ...v]);
+      above = above.length ? mergePieces(above, it.pieces) : it.pieces;
+    }
+    for (const [colorId, list] of vis) {
+      const region = mergePieces(list);
+      if (!region.length) continue;
+      const slabs = perColor.get(colorId) || [];
+      const last = slabs[slabs.length - 1];
+      if (last && Math.abs(last.z1 - za) <= EPS && samePieces(last.pieces, region)) last.z1 = zb;
+      else slabs.push({ z0: za, z1: zb, pieces: region });
+      perColor.set(colorId, slabs);
+    }
+  }
+  const out = [];
+  for (const [colorId, slabs] of perColor) for (const sl of slabs) out.push({ colorId, ...prismMesh(sl.pieces, sl.z0, sl.z1) });
+  return out;
+}
+
+// True when two shapes' outlines (seen from above) share real area, not just their boxes.
+function areasOverlap(a, b) {
+  try {
+    const pa = shapePieces(a);
+    return piecesArea(pa) - piecesArea(subtractPieces(pa, shapePieces(b))) > 0.01;
+  } catch {
+    return true;
+  }
+}
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
   const problems = [];
   const items = [];
+  const meshItems = [];
 
   for (const s of shapes) {
-    try {
-      if (!(s.thickness > 0)) throw new Error('thickness must be more than 0');
-      const solid = shapeDrawing(s).sketchOnPlane('XY', s.z).extrude(s.thickness);
-      items.push({ s, solid, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
-    } catch (err) {
-      problems.push({ id: s.id, name: s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+    if (!(s.thickness > 0)) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: thickness must be more than 0' }); continue; }
+    if (s.type === 'mesh') {
+      const m = meshStore.get(s.params.meshId);
+      if (!m) { problems.push({ id: s.id, name: s.name, message: 'is missing its model data' }); continue; }
+      meshItems.push({ s, positions: placeMesh(s, m.positions), triangles: m.triangles, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
+      continue;
     }
+    if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
+    items.push({ s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
   }
 
-  // Where different colors overlap at the same height, the shape higher in the stack wins.
+  // Which shapes overlap another shape (in 2D and in height)?
+  const overlaps = (a, b) => Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > EPS && boxesOverlap(a.box, b.box);
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
-      const a = items[i], b = items[j];
-      if (a.s.colorId === b.s.colorId) continue;
-      if (Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) <= EPS || !boxesOverlap(a.box, b.box)) continue;
-      try {
-        a.solid = a.solid.cut(b.solid);
-      } catch (err) {
-        problems.push({ id: a.s.id, name: a.s.name, message: `could not be trimmed where ${b.s.name} covers it` });
-      }
+      if (overlaps(items[i], items[j]) && areasOverlap(items[i].s, items[j].s)) { items[i].overlap = true; items[j].overlap = true; }
     }
   }
 
-  // One solid per filament color.
-  const byColor = new Map();
+  const outputs = []; // { colorId, mesh }
+  let exact = 0;
   for (const it of items) {
-    const prev = byColor.get(it.s.colorId);
+    if (it.overlap) continue;
     try {
-      byColor.set(it.s.colorId, prev ? prev.fuse(it.solid) : it.solid);
+      const solid = shapeDrawing(it.s).sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
+      outputs.push({ colorId: it.s.colorId, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
+      exact++;
     } catch (err) {
-      problems.push({ id: it.s.id, name: it.s.name, message: 'could not be merged with other shapes of its color' });
+      problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
     }
   }
+  const tExact = performance.now();
 
+  const banded = [];
+  for (const it of items) {
+    if (!it.overlap) continue;
+    try {
+      const pieces = shapePieces(it.s);
+      if (!pieces.length) throw new Error('it has no area');
+      banded.push({ ...it, pieces });
+    } catch (err) {
+      problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+    }
+  }
+  for (const m of bandMeshes(banded)) outputs.push({ colorId: m.colorId, mesh: { positions: m.positions, triangles: m.triangles } });
+  const tBands = performance.now();
+
+  // Imported meshes are added as they are; they aren't trimmed against other colors yet.
+  for (const mi of meshItems) {
+    const other = [...items, ...meshItems].find((o) => o !== mi && o.s.colorId !== mi.s.colorId && overlaps(o, mi) && areasOverlap(mi.s, o.s));
+    if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
+    outputs.push({ colorId: mi.s.colorId, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
+  }
+
+  // Export: one mesh per color (3MF part). Preview: one flat-shaded part per output.
   const parts = [];
   let triangles = 0;
-  for (const [colorId, solid] of byColor) {
-    try {
-      const mesh = quality === 'export' ? exportMesh(solid) : previewMesh(solid);
-      if (!mesh.triangles.length) continue;
-      triangles += mesh.triangles.length / 3;
-      parts.push({ colorId, ...mesh });
-    } catch (err) {
-      problems.push({ id: null, name: colorId, message: 'could not be converted to triangles' });
+  for (const o of outputs) {
+    triangles += o.mesh.triangles.length / 3;
+    if (quality === 'export') {
+      const part = parts.find((p) => p.colorId === o.colorId);
+      if (part) Object.assign(part, appendMesh(part, o.mesh));
+      else parts.push({ colorId: o.colorId, positions: o.mesh.positions, triangles: o.mesh.triangles });
+    } else {
+      parts.push({ colorId: o.colorId, ...(o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles)) });
     }
   }
-
+  const colors = new Set(parts.map((p) => p.colorId)).size;
   const buildMs = Math.round(performance.now() - t0);
-  return { parts, problems, stats: { shapes: items.length, colors: parts.length, triangles, buildMs } };
+  const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
+  return { parts, problems, stats: { shapes: items.length + meshItems.length, colors, triangles, buildMs, timing } };
 }
 
 self.onmessage = async (ev) => {
@@ -193,6 +359,7 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, result: { loadMs } });
     } else if (type === 'buildModel') {
       await loadEngine();
+      for (const [mid, m] of Object.entries(ev.data.meshes || {})) meshStore.set(mid, m);
       const result = buildModel(ev.data.shapes, ev.data.quality);
       const transfer = result.parts.flatMap((p) => Object.values(p).filter((v) => v?.buffer).map((v) => v.buffer));
       self.postMessage({ id, ok: true, result }, transfer);

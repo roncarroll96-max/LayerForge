@@ -2,12 +2,14 @@
 // counter-clockwise. Every shape is centred on (x, y) and its local outline exactly fills
 // width × height before rotation, so typed sizes always match what you see.
 
-import { localNodes, flattenNodes, normalizeNodes } from './pathNodes.js';
+import { localNodes, localContours, flattenNodes, normalizeNodes } from './pathNodes.js';
 
 export const DEG = Math.PI / 180;
 
-// Shapes whose outline is stored as pieces (outer ring + holes): boolean results and text.
-export const hasPieces = (shape) => shape.type === 'region' || shape.type === 'text';
+// Shapes whose outline is stored as pieces (outer ring + holes): boolean results, text, and
+// imported meshes (their outline seen from above), and paths with more than one outline.
+export const multiPath = (shape) => shape.type === 'path' && !!shape.params.more?.length;
+export const hasPieces = (shape) => shape.type === 'region' || shape.type === 'text' || shape.type === 'mesh' || multiPath(shape);
 
 export function isClosed(shape) {
   return shape.type !== 'path' || !!shape.params.closed;
@@ -28,9 +30,10 @@ export function localOutline(shape) {
     }
     case 'polygon': return fitToBox(regularPolygon(p.sides), w, h);
     case 'star': return fitToBox(starPoints(p.points, p.innerRatio), w, h);
-    case 'path': return flattenNodes(localNodes(shape), !!p.closed);
+    case 'path': return multiPath(shape) ? localRings(shape).flat() : flattenNodes(localNodes(shape), !!p.closed);
     case 'region':
-    case 'text': return localRings(shape).flat();
+    case 'text':
+    case 'mesh': return localRings(shape).flat();
     default: return [];
   }
 }
@@ -40,10 +43,29 @@ export function localOutline(shape) {
 export function localPieces(shape) {
   const { width: w, height: h } = shape;
   const scale = (ring) => ring.map(([u, v]) => [u * w, v * h]);
+  if (multiPath(shape)) return nestRings(localContours(shape).map((nodes) => flattenNodes(nodes, true)));
   if (hasPieces(shape)) {
     return (shape.params.pieces || []).map((pc) => ({ outer: scale(pc.outer), holes: (pc.holes || []).map(scale) }));
   }
   return [{ outer: localOutline(shape), holes: [] }];
+}
+
+// Even-odd pieces from loose outlines: a ring inside an odd number of others is a hole of the
+// smallest ring around it.
+export function nestRings(rings) {
+  rings = rings.filter((r) => r.length >= 3);
+  const area = (r) => Math.abs(r.reduce((a, p, k) => { const q = r[(k + 1) % r.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2);
+  const areas = rings.map(area);
+  const parents = rings.map((r, i) => rings.map((o, j) => j).filter((j) => j !== i && areas[j] > areas[i] && pointInPolygon(r[0], rings[j])));
+  const pieces = new Map();
+  rings.forEach((r, i) => { if (parents[i].length % 2 === 0) pieces.set(i, { outer: r, holes: [] }); });
+  rings.forEach((r, i) => {
+    if (parents[i].length % 2 === 0) return;
+    const owner = parents[i].filter((j) => pieces.has(j) && parents[j].length === parents[i].length - 1)
+      .sort((a, b) => areas[a] - areas[b])[0];
+    if (owner != null) pieces.get(owner).holes.push(r);
+  });
+  return [...pieces.values()];
 }
 
 export function localRings(shape) {
@@ -125,11 +147,14 @@ export function pathFromWorldPoints(worldPts, closed, strokeWidth) {
   return pathFromWorldNodes(worldPts.map((p) => ({ p, i: null, o: null, smooth: false })), closed, strokeWidth);
 }
 
-// New path box after its local nodes (mm, in the shape's current frame) were edited.
-export function pathPatchFromLocalNodes(shape, nodes) {
-  const n = normalizeNodes(nodes, !!shape.params.closed);
+// New path box after outline c's local nodes (mm, in the shape's current frame) were edited.
+// The other outlines stay where they are. contours (optional) replaces the whole outline list.
+export function pathPatchFromLocalNodes(shape, nodes, c = 0, contours = null) {
+  const all = contours || localContours(shape);
+  if (!contours) all[c] = nodes;
+  const n = normalizeNodes(all[0], !!shape.params.closed || all.length > 1, all.slice(1));
   const [x, y] = toWorld(shape, [n.cx, n.cy]);
-  return { x, y, width: n.width, height: n.height, nodes: n.nodes };
+  return { x, y, width: n.width, height: n.height, nodes: n.nodes, more: n.more };
 }
 
 // Build region params from world-space pieces: { x, y, width, height, rotation: 0, params.pieces }.

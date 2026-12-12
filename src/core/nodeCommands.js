@@ -4,8 +4,10 @@ import { appState, setState } from './appState.js';
 import { selectedShapes, updateShapes, replaceShapes, newId, nextName } from './document.js';
 import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
 import {
-  localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, breakAt, closeNodes, shapeToLocalNodes,
+  localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, closeNodes, shapeToLocalNodes,
+  contourCount, fitClosedRing,
 } from './pathNodes.js';
+import { runNodeAction } from './nodeEdits.js';
 
 // The single selected path, or null.
 export function editablePath() {
@@ -13,12 +15,23 @@ export function editablePath() {
   return sel.length === 1 && sel[0].type === 'path' ? sel[0] : null;
 }
 
-// Write edited local nodes back to the shape (its box follows the new outline).
-export function applyNodes(shape, nodes, extra = {}, options) {
-  const patch = pathPatchFromLocalNodes({ ...shape, params: { ...shape.params, ...extra } }, nodes);
+// The outline of the selected path the node tool is working on (0 = the first).
+export function activeContour(shape = editablePath()) {
+  const c = appState.nodeContour || 0;
+  return shape && c < contourCount(shape) ? c : 0;
+}
+
+// Local nodes of the outline being edited.
+export const editNodes = (shape) => localNodes(shape, activeContour(shape));
+
+// Write edited local nodes of the active outline back to the shape (its box follows the new
+// outline). contours (optional) replaces every outline at once.
+export function applyNodes(shape, nodes, extra = {}, options, contours = null) {
+  const patch = pathPatchFromLocalNodes({ ...shape, params: { ...shape.params, ...extra } }, nodes, activeContour(shape), contours);
   updateShapes([shape.id], (s) => {
     s.x = patch.x; s.y = patch.y; s.width = patch.width; s.height = patch.height;
     s.params.nodes = patch.nodes;
+    if (patch.more.length) s.params.more = patch.more; else delete s.params.more;
     delete s.params.pts;
     Object.assign(s.params, extra);
   }, options);
@@ -29,7 +42,7 @@ const sortedSel = () => [...appState.nodeSelection].sort((a, b) => a - b);
 export function smoothSelectedNodes() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
-  let nodes = localNodes(s);
+  let nodes = editNodes(s);
   for (const k of sortedSel()) nodes = smoothNode(nodes, k, !!s.params.closed);
   applyNodes(s, nodes);
   return '';
@@ -38,7 +51,7 @@ export function smoothSelectedNodes() {
 export function cornerSelectedNodes() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
-  let nodes = localNodes(s);
+  let nodes = editNodes(s);
   for (const k of sortedSel()) nodes = cornerNode(nodes, k);
   applyNodes(s, nodes);
   return '';
@@ -47,7 +60,7 @@ export function cornerSelectedNodes() {
 export function deleteSelectedNodes() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
-  const nodes = localNodes(s);
+  const nodes = editNodes(s);
   const left = nodes.length - appState.nodeSelection.length;
   const min = s.params.closed ? 3 : 2;
   if (left < min) return `A ${s.params.closed ? 'closed shape' : 'line'} needs at least ${min} nodes`;
@@ -62,7 +75,7 @@ export function addNodesBetweenSelected() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
   const closed = !!s.params.closed;
-  let nodes = localNodes(s);
+  let nodes = editNodes(s);
   const sel = new Set(appState.nodeSelection);
   const n = nodes.length;
   const segs = [];
@@ -82,13 +95,13 @@ export function addNodesBetweenSelected() {
 }
 
 export function splitAt(shape, k, t) {
-  const nodes = splitSegment(localNodes(shape), k, t);
+  const nodes = splitSegment(editNodes(shape), k, t);
   applyNodes(shape, nodes);
   setState({ nodeSelection: [k + 1] });
 }
 
 export function toggleNodeType(shape, k) {
-  const nodes = localNodes(shape);
+  const nodes = editNodes(shape);
   applyNodes(shape, nodes[k].smooth || nodes[k].i || nodes[k].o ? cornerNode(nodes, k) : smoothNode(nodes, k, !!shape.params.closed));
 }
 
@@ -97,7 +110,7 @@ export function joinEnds() {
   const s = editablePath();
   if (!s) return 'Select a line with the node tool first';
   if (s.params.closed) return 'This shape is already closed';
-  const nodes = localNodes(s);
+  const nodes = editNodes(s);
   if (nodes.length < 2) return 'Not enough nodes to join';
   applyNodes(s, closeNodes(nodes), { closed: true });
   setState({ nodeSelection: [] });
@@ -109,34 +122,55 @@ export function breakAtSelected() {
   const s = editablePath();
   if (!s || appState.nodeSelection.length !== 1) return 'Select one node to break the shape open there';
   if (!s.params.closed) return 'Breaking works on closed shapes; this is already a line';
-  applyNodes(s, breakAt(localNodes(s), appState.nodeSelection[0]), { closed: false, strokeWidth: s.params.strokeWidth || 1 });
-  setState({ nodeSelection: [] });
-  return 'Opened the shape: it is now a line';
+  return runNodeAction('break', { kind: 'node', k: appState.nodeSelection[0] });
 }
 
 // ---------- conversions ----------
-const CONVERTIBLE = new Set(['rect', 'ellipse', 'polygon', 'star']);
+const CONVERTIBLE = new Set(['rect', 'ellipse', 'polygon', 'star', 'region']);
 
-export function canConvertToPath(s) {
-  return CONVERTIBLE.has(s.type) || (s.type === 'region' && s.params.pieces.length === 1 && !s.params.pieces[0].holes.length);
-}
+export const canConvertToPath = (s) => CONVERTIBLE.has(s.type) && (s.type !== 'region' || s.params.pieces?.length > 0);
 
-// Basic shapes (and single-piece shapes without holes) become editable paths, in place.
-export function convertSelectedToPath() {
-  const shapes = selectedShapes().filter(canConvertToPath);
-  if (!shapes.length) return 'Select a rectangle, ellipse, polygon, star or one-piece shape';
+// Curve-fit accuracy for converted outlines: tighter for small shapes.
+const fitTol = (s) => Math.min(0.05, Math.max(0.01, Math.max(s.width, s.height) / 1500));
+
+// Basic shapes and filled shapes (traced, imported, combined) become editable paths, in place.
+// Every outline and hole gets its own nodes; traced outlines are fitted with a few smooth curves.
+export function convertToPath(shapes) {
+  let nodeCount = 0;
   for (const s of shapes) {
-    const nodes = s.type === 'region'
-      ? localPieces(s)[0].outer.map((p) => ({ p, i: null, o: null, smooth: false }))
-      : shapeToLocalNodes(s, localOutline(s));
-    const patch = pathPatchFromLocalNodes({ ...s, params: { closed: true } }, nodes);
+    const contours = s.type === 'region'
+      ? localPieces(s).flatMap((pc) => [pc.outer, ...pc.holes]).map((ring) => fitClosedRing(ring, fitTol(s)))
+        .filter((nodes) => nodes.length >= 3)
+      : [shapeToLocalNodes(s, localOutline(s))];
+    if (!contours.length) continue;
+    nodeCount += contours.reduce((n, c) => n + c.length, 0);
+    const patch = pathPatchFromLocalNodes({ ...s, params: { closed: true } }, contours[0], 0, contours);
     updateShapes([s.id], (sh) => {
       sh.type = 'path';
       sh.x = patch.x; sh.y = patch.y; sh.width = patch.width; sh.height = patch.height;
       sh.params = { nodes: patch.nodes, closed: true, strokeWidth: 1 };
+      if (patch.more.length) sh.params.more = patch.more;
     });
   }
+  return nodeCount;
+}
+
+export function convertSelectedToPath() {
+  const shapes = selectedShapes().filter(canConvertToPath);
+  if (!shapes.length) return 'Select a rectangle, ellipse, polygon, star or filled shape';
+  convertToPath(shapes);
   return `Converted ${shapes.length} shape(s) to paths: use the node tool (A) to edit them`;
+}
+
+// Removes the outline being edited (a piece or a hole) from a path with several outlines.
+export function deleteActiveContour() {
+  const s = editablePath();
+  if (!s || contourCount(s) < 2) return 'This path has only one outline';
+  const c = activeContour(s);
+  const contours = Array.from({ length: contourCount(s) }, (_, k) => localNodes(s, k)).filter((_, k) => k !== c);
+  applyNodes(s, contours[0], {}, undefined, contours);
+  setState({ nodeSelection: [], nodeContour: 0 });
+  return 'Removed that outline';
 }
 
 // Two open lines become one, joined at their nearest ends.

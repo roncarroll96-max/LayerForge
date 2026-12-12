@@ -7,3 +7,6 @@ dist/
 Documentation.docx
 easycad3d-*.jpg
 reference/
+
+# Local test files (never commit)
+.testfiles/

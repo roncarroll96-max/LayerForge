@@ -1,10 +1,10 @@
 // Left objects list: top of the list = top of the stack. Click selects, Shift/Ctrl+click adds,
-// double-click renames, the eye shows/hides. Groups show as a header with their shapes indented;
-// click the header to select the whole group, or a shape inside it to select just that shape.
+// double-click renames, the eye shows/hides. Groups show as a header with their contents indented
+// (groups can hold groups); click a header to select that group, or a shape to select just it.
 import { appState, subscribe } from '../core/appState.js';
 import {
   setSelection, toggleInSelection, updateShapes, reorderSelected, duplicateSelected, deleteSelected,
-  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc,
+  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc, groupChain,
 } from '../core/document.js';
 import { colorHex } from '../core/colors.js';
 
@@ -15,8 +15,8 @@ export function initObjectsPanel(list, toolbar) {
   const actions = [
     ['Raise', 'Move up one in the stack (Page Up)', () => reorderSelected(1), 1],
     ['Lower', 'Move down one in the stack (Page Down)', () => reorderSelected(-1), 1],
-    ['Group', 'Group the selected shapes so they select and move together (Ctrl+G)', groupSelected, 2],
-    ['Ungroup', 'Ungroup (Ctrl+Shift+G)', ungroupSelected, 'grouped'],
+    ['Group', 'Group the selected shapes so they select and move together (Ctrl+G). Selected groups go inside the new group.', groupSelected, 2],
+    ['Ungroup', 'Open up the selected group one level (Ctrl+Shift+G)', ungroupSelected, 'grouped'],
     ['Duplicate', 'Duplicate (Ctrl+D)', duplicateSelected, 1],
     ['Delete', 'Delete (Delete key)', deleteSelected, 1],
   ];
@@ -72,12 +72,12 @@ export function initObjectsPanel(list, toolbar) {
     return input;
   }
 
-  function shapeRow(s, sel, indented) {
+  function shapeRow(s, sel, depth) {
     const rowEl = document.createElement('div');
     rowEl.className = 'obj-row';
     rowEl.classList.toggle('selected', sel.has(s.id));
     rowEl.classList.toggle('hidden-shape', !s.visible);
-    rowEl.classList.toggle('indented', indented);
+    rowEl.style.paddingLeft = depth ? `${6 + depth * 16}px` : '';
     const dot = document.createElement('span');
     dot.className = 'color-dot';
     dot.style.background = colorHex(s.colorId);
@@ -93,13 +93,14 @@ export function initObjectsPanel(list, toolbar) {
     return rowEl;
   }
 
-  function groupRow(groupId, sel) {
+  function groupRow(groupId, sel, depth) {
     const g = appState.doc.groups[groupId] || { name: 'Group' };
     const members = groupMembers(groupId);
     const shapes = appState.doc.shapes.filter((s) => members.includes(s.id));
     const allVisible = shapes.every((s) => s.visible);
     const rowEl = document.createElement('div');
     rowEl.className = 'obj-row group-row';
+    if (depth) rowEl.style.paddingLeft = `${6 + depth * 16}px`;
     rowEl.classList.toggle('selected', members.every((id) => sel.has(id)));
     const icon = document.createElement('span');
     icon.className = 'group-icon';
@@ -130,20 +131,28 @@ export function initObjectsPanel(list, toolbar) {
       list.innerHTML = '<p class="empty-note">No shapes yet. Pick a drawing tool on the left of the design view.</p>';
       return;
     }
-    const shownGroups = new Set();
-    for (let i = shapes.length - 1; i >= 0; i--) {
-      const s = shapes[i];
-      if (s.groupId && appState.doc.groups[s.groupId]) {
-        if (shownGroups.has(s.groupId)) continue;
-        shownGroups.add(s.groupId);
-        list.appendChild(groupRow(s.groupId, sel));
-        for (let j = shapes.length - 1; j >= 0; j--) {
-          if (shapes[j].groupId === s.groupId) list.appendChild(shapeRow(shapes[j], sel, true));
+    // Walk the stack top-down; the first shape of a group brings in that whole group, in order.
+    const groups = appState.doc.groups;
+    const chains = new Map(shapes.map((s) => [s.id, groupChain(s.groupId).reverse()])); // outermost first
+    const shown = new Set();
+    const walk = (depth, inGroup) => {
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const s = shapes[i];
+        const chain = chains.get(s.id);
+        if (inGroup && chain[depth - 1] !== inGroup) continue;
+        const g = chain[depth];
+        if (g && groups[g]) {
+          if (shown.has(g)) continue;
+          shown.add(g);
+          list.appendChild(groupRow(g, sel, depth));
+          walk(depth + 1, g);
+        } else if (!shown.has(s.id)) {
+          shown.add(s.id);
+          list.appendChild(shapeRow(s, sel, depth));
         }
-      } else {
-        list.appendChild(shapeRow(s, sel, false));
       }
-    }
+    };
+    walk(0, null);
   }
 
   subscribe((s, patch) => {

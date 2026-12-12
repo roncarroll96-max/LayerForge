@@ -3,13 +3,21 @@
 //   drag a handle to bend the curve (smooth nodes keep both handles in line)
 //   double-click the outline to add a node, double-click a node to switch corner / smooth
 //   Delete removes selected nodes, arrows nudge them, Ctrl+A selects all nodes
+//   hover a node or the outline and press a letter (S L C D I M B T E A), or right-click it for
+//   a menu of the same edits
+//   a path with several outlines (pieces and holes) edits one outline at a time: the one you
+//   click or point at becomes the active one
+//   clicking a basic or filled shape turns it into a path first (one undo step)
 import { appState, setState, subscribe } from '../core/appState.js';
 import { setSelection, beginGesture, endGesture } from '../core/document.js';
 import { toWorld, toLocal, hitTest, DEG } from '../core/geometry.js';
 import { setStatus } from '../ui/shell.js';
-import { localNodes, flattenNodes, nearestOnPath, moveNodes, moveHandle } from '../core/pathNodes.js';
+import { localNodes, flattenNodes, nearestOnPath, moveNodes, moveHandle, segmentPoint, isCurve, contourCount } from '../core/pathNodes.js';
+import { NODE_ACTIONS, runNodeAction, actionsFor } from '../core/nodeEdits.js';
+import { showContextMenu } from '../ui/contextMenu.js';
 import {
   editablePath, applyNodes, splitAt, toggleNodeType, deleteSelectedNodes, canConvertToPath,
+  activeContour, editNodes, convertToPath, deleteActiveContour,
 } from '../core/nodeCommands.js';
 
 const ACCENT = '#f08a24';
@@ -17,15 +25,23 @@ const HIT_PX = 7;
 
 export function createNodeTool(view) {
   let drag = null;
+  let pointer = null; // last mouse position over the design (world mm), null when outside
+  let hover = null;   // node or segment under the mouse, for the highlight
+  const KEY_ACTIONS = Object.fromEntries(Object.entries(NODE_ACTIONS).map(([id, a]) => [a.key.toLowerCase(), id]));
 
   const setNodeSel = (list) => setState({ nodeSelection: [...new Set(list)].sort((a, b) => a - b) });
+  // Make outline c the one being edited (its node selection starts empty).
+  const setActive = (c) => { if (c != null && c !== activeContour()) setState({ nodeContour: c, nodeSelection: [] }); };
 
   // Clear the node selection whenever a different shape is selected.
   let lastShapeId = null;
   subscribe((state, patch) => {
     if ('selection' in patch) {
       const id = state.selection.length === 1 ? state.selection[0] : null;
-      if (id !== lastShapeId) { lastShapeId = id; if (state.nodeSelection.length) setState({ nodeSelection: [] }); }
+      if (id !== lastShapeId) {
+        lastShapeId = id;
+        if (state.nodeSelection.length || state.nodeContour) setState({ nodeSelection: [], nodeContour: 0 });
+      }
       if (state.tool === 'node') view.setHint(hint());
     }
     if ('nodeSelection' in patch || 'docVersion' in patch) view.requestRender();
@@ -50,24 +66,38 @@ export function createNodeTool(view) {
 
   function hint() {
     const sel = appState.selection.length === 1 ? appState.doc.shapes.find((s) => s.id === appState.selection[0]) : null;
-    if (!sel) return 'Click a path (pen or line shape) to edit its nodes';
-    if (sel.type === 'path') return 'Drag nodes or handles · double-click the outline to add a node · double-click a node for corner/smooth · Delete removes nodes';
+    if (!sel) return 'Click a shape to edit its nodes';
+    if (sel.type === 'path') {
+      const many = contourCount(sel) > 1 ? ' · click an outline or hole to edit its nodes' : '';
+      return 'Drag nodes or handles · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many;
+    }
     if (sel.type === 'text') return 'Text has no nodes: use Convert to shape in the panel first';
-    return canConvertToPath(sel) ? 'This shape has no editable nodes yet: use Convert to path in the panel' : 'Only paths have editable nodes';
+    if (sel.type === 'mesh') return 'Imported 3D models have no nodes';
+    return canConvertToPath(sel) ? 'Click the shape to turn it into an editable path' : 'This shape has no editable nodes';
   }
 
+  // Node, handle or outline part under a local point. Handles belong to the selected nodes of
+  // the active outline; nodes and lines of the active outline win over the others.
   function hitNode(shape, local) {
-    const nodes = localNodes(shape);
     const t = tol();
+    const active = activeContour(shape);
+    const order = [active, ...Array.from({ length: contourCount(shape) }, (_, c) => c).filter((c) => c !== active)];
+    const nodes = localNodes(shape, active);
     for (const k of appState.nodeSelection) {
       const n = nodes[k];
       if (!n) continue;
-      for (const which of ['i', 'o']) if (n[which] && dist(local, n[which]) <= t) return { kind: 'handle', k, which };
+      for (const which of ['i', 'o']) if (n[which] && dist(local, n[which]) <= t) return { kind: 'handle', k, which, c: active };
     }
-    for (let k = nodes.length - 1; k >= 0; k--) if (dist(local, nodes[k].p) <= t) return { kind: 'node', k };
-    const near = nearestOnPath(nodes, !!shape.params.closed, local);
-    if (near.dist <= t) return { kind: 'segment', ...near };
-    return null;
+    for (const c of order) {
+      const list = localNodes(shape, c);
+      for (let k = list.length - 1; k >= 0; k--) if (dist(local, list[k].p) <= t) return { kind: 'node', k, c };
+    }
+    let best = null;
+    for (const c of order) {
+      const near = nearestOnPath(localNodes(shape, c), !!shape.params.closed, local);
+      if (near.dist <= t && (!best || near.dist < best.dist - 1e-9)) best = { kind: 'segment', ...near, c };
+    }
+    return best;
   }
 
   function down({ e, world }) {
@@ -77,31 +107,53 @@ export function createNodeTool(view) {
       const hit = hitNode(shape, local);
       if (hit?.kind === 'handle') {
         beginGesture();
-        drag = { kind: 'handle', shape: structuredClone(shape), nodes: localNodes(shape), k: hit.k, which: hit.which };
+        drag = { kind: 'handle', shape: structuredClone(shape), nodes: editNodes(shape), k: hit.k, which: hit.which };
         return;
       }
+      if (hit) setActive(hit.c);
       if (hit?.kind === 'node') {
         const sel = appState.nodeSelection;
         if (e.shiftKey) { setNodeSel(sel.includes(hit.k) ? sel.filter((k) => k !== hit.k) : [...sel, hit.k]); return; }
         if (!sel.includes(hit.k)) setNodeSel([hit.k]);
         beginGesture();
-        drag = { kind: 'nodes', shape: structuredClone(shape), nodes: localNodes(shape), start: world };
+        drag = { kind: 'nodes', shape: structuredClone(shape), nodes: editNodes(shape), start: world };
         return;
       }
       if (hit?.kind === 'segment') { if (!e.shiftKey) setNodeSel([]); return; }
     }
     const other = shapeAt(world);
-    if (other && other.id !== shape?.id) { setSelection([other.id]); view.setHint(hint()); return; }
+    if (other && other.id !== shape?.id) {
+      setSelection([other.id]);
+      if (other.type !== 'path' && canConvertToPath(other)) {
+        const count = convertToPath([other]);
+        setStatus(`${other.name} is now an editable path with ${count} nodes (Ctrl+Z to undo)`);
+      } else if (other.type !== 'path') setStatus(hint());
+      view.setHint(hint());
+      return;
+    }
     if (shape) drag = { kind: 'marquee', a: world, b: world, base: e.shiftKey ? [...appState.nodeSelection] : [] };
     else setSelection([]);
     view.setHint(hint());
   }
 
+  // The node or segment under a world point of the edited path (handles don't count).
+  function targetAt(world) {
+    const shape = editablePath();
+    if (!shape || !world) return null;
+    const hit = hitNode(shape, toLocal(shape, world));
+    return hit && hit.kind !== 'handle' ? hit : null;
+  }
+
+  const sameTarget = (a, b) => (a?.kind === b?.kind && a?.k === b?.k && a?.c === b?.c);
+
   function move({ e, world }) {
+    pointer = world;
     if (!drag) {
       const shape = editablePath();
       const hit = shape && hitNode(shape, toLocal(shape, world));
       view.setCursor(hit?.kind === 'node' || hit?.kind === 'handle' ? 'move' : hit?.kind === 'segment' ? 'copy' : 'default');
+      const next = hit && hit.kind !== 'handle' ? hit : null;
+      if (!sameTarget(next, hover)) { hover = next; view.requestRender(); }
       return;
     }
     if (drag.kind === 'nodes') {
@@ -122,9 +174,18 @@ export function createNodeTool(view) {
       if (shape) {
         const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
         const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
-        const hits = localNodes(shape).map((n, k) => [toWorld(shape, n.p), k])
+        const inBox = (c) => localNodes(shape, c).map((n, k) => [toWorld(shape, n.p), k])
           .filter(([[x, y]]) => x >= minX && x <= maxX && y >= minY && y <= maxY).map(([, k]) => k);
-        setNodeSel([...drag.base, ...hits]);
+        // One outline at a time: the one with the most nodes in the box (the active one on a tie).
+        const active = activeContour(shape);
+        let best = { c: active, hits: inBox(active) };
+        for (let c = 0; c < contourCount(shape); c++) {
+          const hits = inBox(c);
+          if (hits.length > best.hits.length) best = { c, hits };
+        }
+        const base = best.c === active ? drag.base : [];
+        setActive(best.c);
+        setNodeSel([...base, ...best.hits]);
       }
     }
     if (drag && drag.kind !== 'marquee') endGesture();
@@ -136,6 +197,7 @@ export function createNodeTool(view) {
     const shape = editablePath();
     if (!shape) return;
     const hit = hitNode(shape, toLocal(shape, world));
+    if (hit) setActive(hit.c);
     if (hit?.kind === 'node') toggleNodeType(shape, hit.k);
     else if (hit?.kind === 'segment') splitAt(shape, hit.k, hit.t);
   }
@@ -144,7 +206,13 @@ export function createNodeTool(view) {
     const shape = editablePath();
     if (!shape) return false;
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && e.key.toLowerCase() === 'a') { setNodeSel(localNodes(shape).map((_, k) => k)); return true; }
+    if (ctrl && e.key.toLowerCase() === 'a') { setNodeSel(editNodes(shape).map((_, k) => k)); return true; }
+    // A letter while pointing at a node or the outline runs that edit there.
+    const action = !ctrl && !e.altKey && !drag && KEY_ACTIONS[e.key.toLowerCase()];
+    if (action) {
+      const target = targetAt(pointer);
+      if (target) { run(action, target); return true; }
+    }
     if (!appState.nodeSelection.length) return false;
     if (e.key === 'Delete' || e.key === 'Backspace') { const msg = deleteSelectedNodes(); if (msg) setStatus(msg); return true; }
     if (e.key === 'Escape') { setNodeSel([]); return true; }
@@ -152,20 +220,103 @@ export function createNodeTool(view) {
     const arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
     if (arrows[e.key]) {
       const [lx, ly] = toLocalDelta(shape, ...arrows[e.key]);
-      applyNodes(shape, moveNodes(localNodes(shape), appState.nodeSelection, lx, ly), {}, { coalesce: 'node-nudge' });
+      applyNodes(shape, moveNodes(editNodes(shape), appState.nodeSelection, lx, ly), {}, { coalesce: 'node-nudge' });
       return true;
     }
     return false;
   }
 
+  function run(action, target, extra) {
+    setActive(target.c);
+    const msg = runNodeAction(action, target, extra);
+    if (msg) setStatus(msg);
+    hover = targetAt(pointer); // node numbers may have changed
+    view.setHint(hint());
+    view.requestRender();
+  }
+
+  // Right-click on a node or the outline: a menu of the edits for that spot.
+  function contextmenu({ e, world }) {
+    pointer = world;
+    const shape = editablePath();
+    const target = targetAt(world);
+    if (!shape || !target) return false;
+    setActive(target.c);
+    if (target.kind === 'node' && !appState.nodeSelection.includes(target.k)) setNodeSel([target.k]);
+    const closed = !!shape.params.closed;
+    const outlines = contourCount(shape);
+    const where = outlines > 1 ? ` · outline ${target.c + 1} of ${outlines}` : '';
+    const items = [{ heading: (target.kind === 'node' ? `Node ${target.k + 1} of ${editNodes(shape).length}` : 'Line') + where }];
+    for (const a of actionsFor(target)) {
+      if (a.id === 'align') continue;
+      items.push({ key: a.key, label: a.label, title: a.title, disabled: a.disabled, run: () => run(a.id, target) });
+    }
+    const alignOff = actionsFor(target).find((a) => a.id === 'align').disabled;
+    items.push('sep',
+      { key: 'A', label: 'Align selected nodes', title: NODE_ACTIONS.align.title, disabled: alignOff, run: () => run('align', target) },
+      { label: '   in a row (same height)', disabled: alignOff, run: () => run('align', target, { axis: 'row' }) },
+      { label: '   in a column (same left-right)', disabled: alignOff, run: () => run('align', target, { axis: 'column' }) },
+      'sep',
+      { label: closed ? 'Shape is closed' : 'Join the ends (make it a filled shape)', disabled: closed, run: () => run('close', target) },
+      { label: 'Select all nodes of this outline (Ctrl+A)', run: () => setNodeSel(editNodes(shape).map((_, k) => k)) });
+    if (outlines > 1) {
+      items.push({ label: 'Delete this outline', title: 'Remove this whole piece or hole from the shape', run: () => {
+        const msg = deleteActiveContour();
+        if (msg) setStatus(msg);
+        hover = null;
+        view.setHint(hint());
+        view.requestRender();
+      } });
+    }
+    showContextMenu(e.clientX, e.clientY, items);
+    return true;
+  }
+
+  function leave() {
+    pointer = null;
+    if (hover) { hover = null; view.requestRender(); }
+  }
+
   function drawOverlay(ctx, strokeWorld) {
     const shape = editablePath();
     if (shape) {
-      const nodes = localNodes(shape);
+      const active = activeContour(shape);
+      const closed = !!shape.params.closed;
       const w = (p) => toWorld(shape, p);
+      // The other outlines first, dimmer, so the active one stays on top.
+      for (let c = 0; c < contourCount(shape); c++) {
+        if (c === active) continue;
+        const list = localNodes(shape, c);
+        ctx.strokeStyle = 'rgba(240,138,36,0.55)';
+        ctx.lineWidth = 1;
+        strokeWorld(ctx, flattenNodes(list, true).map(w), true);
+        ctx.fillStyle = '#15171c';
+        for (const n of list) {
+          const [x, y] = view.toScreen(w(n.p));
+          ctx.beginPath();
+          if (n.smooth) ctx.arc(x, y, 3, 0, Math.PI * 2); else ctx.rect(x - 2.5, y - 2.5, 5, 5);
+          ctx.fill(); ctx.stroke();
+        }
+      }
+      const nodes = localNodes(shape, active);
       ctx.strokeStyle = ACCENT;
       ctx.lineWidth = 1.5;
-      strokeWorld(ctx, flattenNodes(nodes, !!shape.params.closed).map(w), !!shape.params.closed);
+      strokeWorld(ctx, flattenNodes(nodes, closed).map(w), closed);
+      const hn = hover ? localNodes(shape, hover.c) : [];
+      if (hover?.kind === 'segment' && hover.k < hn.length) {
+        const a = hn[hover.k], b = hn[(hover.k + 1) % hn.length];
+        const steps = isCurve(a, b) ? 32 : 1;
+        const pts = Array.from({ length: steps + 1 }, (_, i) => w(segmentPoint(hn, hover.k, i / steps)));
+        ctx.strokeStyle = 'rgba(255,177,92,0.9)';
+        ctx.lineWidth = 4;
+        strokeWorld(ctx, pts, false);
+      }
+      if (hover?.kind === 'node' && hn[hover.k]) {
+        const [x, y] = view.toScreen(w(hn[hover.k].p));
+        ctx.strokeStyle = 'rgba(255,177,92,0.9)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.stroke();
+      }
       const sel = new Set(appState.nodeSelection);
       ctx.lineWidth = 1;
       for (const k of sel) {
@@ -203,5 +354,5 @@ export function createNodeTool(view) {
 
   const cancel = () => { if (drag && drag.kind !== 'marquee') endGesture(); drag = null; };
 
-  return { down, move, up, dblclick, key, drawOverlay, hint, cancel };
+  return { down, move, up, dblclick, key, drawOverlay, hint, cancel, contextmenu, leave };
 }

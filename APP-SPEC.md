@@ -158,10 +158,19 @@ Built in milestones, with the core loop first, so there's a usable app early.
 | Must keep | Filament palettes, vectorizing, Z stacking | Assumed (Claude's default) |
 | Friends' skill level | Know printing, new to CAD | Assumed (Claude's default) |
 | Default build plate | 256 × 256 mm | Assumed (Claude's default) |
+| License | GPL v2 or later, so the vectorizer's Potrace curve fitting can be used; what you make stays yours | You (0.6) |
+| Overlapping colors in 3D | Trimmed in 2D, height band by height band (same "higher in the stack wins" rule, much faster); shapes that overlap nothing stay exact CAD solids | Assumed (Claude's default, 0.6) |
+| Imported colors | Reuse a filament that looks the same (ΔE < 6), otherwise carry the color in the project under the file's filament name | Assumed (Claude's default, 0.6) |
+| Import one shape per piece | SVG and PNG/JPG imports can make every separate island of color its own shape, grouped by color inside a group named after the file | You (0.6) |
+| Nested groups | Groups can hold groups; Group puts selected groups inside the new group, Ungroup opens one level; canvas clicks pick the outermost group, the Objects list any level | You (0.6) |
+| Silhouette | One outline around the selection (models too), with border, join-gaps and keep-holes options; by default a backing the selection is lifted onto; also an option in SVG import | You (0.6); placement and options assumed |
+| Picture trace modes | Color, Black and white (threshold worked out from the picture, keep dark or light, uses the palette's darkest/lightest filament) and Grayscale | You (0.6) |
+| Perfect circles | Near-circles become true circles on picture import (default: slightly-off ones too) and optionally on SVG import; Make circle and Round near-circles in shape tools | You (0.6); tolerances assumed |
+| Node editing of imported shapes | Any filled shape (traced, imported, combined) converts to a path with one node outline per piece and hole; traced outlines are fitted with a few smooth curves (within 0.01–0.05 mm). Clicking a shape with the node tool converts it (one undo step). The node tool edits one outline at a time: the one clicked or pointed at | You (0.6); fit accuracy assumed |
 
 ## Open questions
-- **easyCAD3D `.e3d` import:** check whether the file format can be read (Claude to inspect a copy of one
-  of your `.e3d` files). If it can't, drop this item.
+- ~~**easyCAD3D `.e3d` import**~~ **Resolved in 0.6:** an `.e3d` file is a zip with each part's 2D outline,
+  height, color, filament name and group, so flat parts come in as normal editable shapes (others as models).
 - **Final name:** keep "LayerForge" or choose another before sharing with friends.
 - ~~**Exact CAD engine size and speed**~~ **Resolved in 0.1.0:** the engine loads in 0.15–0.6 s on your
   PC and builds a filleted two-color test part in about 0.25 s. Download is 7.3 MB compressed on the

@@ -5,17 +5,28 @@
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
   addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
-  withGroups, beginGesture, endGesture,
+  withGroups, beginGesture, endGesture, topGroupId, groupMembers,
 } from '../core/document.js';
 import {
   worldOutline, worldRings, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, pathFromWorldNodes, isClosed, DEG,
 } from '../core/geometry.js';
 import { flattenNodes } from '../core/pathNodes.js';
 import { createNodeTool } from './nodeTool.js';
+import { setStatus } from '../ui/shell.js';
+import { canConvertToPath, convertToPath } from '../core/nodeCommands.js';
 import { createText, focusTextEditor } from '../text/textCommands.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('tools2d');
+
+// Do segments p-q and a-b touch or cross?
+function segmentsCross(p, q, a, b) {
+  const o = (u, v, w) => (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
+  const d1 = o(a, b, p), d2 = o(a, b, q), d3 = o(p, q, a), d4 = o(p, q, b);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  const on = (u, v, w) => Math.min(u[0], v[0]) <= w[0] && w[0] <= Math.max(u[0], v[0]) && Math.min(u[1], v[1]) <= w[1] && w[1] <= Math.max(u[1], v[1]);
+  return (d1 === 0 && on(a, b, p)) || (d2 === 0 && on(a, b, q)) || (d3 === 0 && on(p, q, a)) || (d4 === 0 && on(p, q, b));
+}
 
 const ACCENT = '#f08a24';
 const HANDLE_PX = 7;
@@ -24,7 +35,7 @@ const DRAG_START_PX = 3;
 const DEFAULT_SIZE = 20; // mm, used when you click without dragging
 
 export const TOOL_INFO = {
-  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; pick one in the Objects list) · drag to move · handles resize or rotate · drag on empty space to box-select' },
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; pick one in the Objects list) · drag to move · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
   node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
@@ -189,6 +200,28 @@ export function createTools(view) {
     }
   }
 
+  // Box selection. Dragging right (enclosing): only shapes entirely inside the box. Dragging left
+  // (crossing): shapes inside the box or touched by its edges.
+  const inBox = (b, [x, y]) => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
+
+  function boxEncloses(b, s) {
+    const bb = shapesBBox([s]);
+    return bb.minX >= b.minX && bb.maxX <= b.maxX && bb.minY >= b.minY && bb.maxY <= b.maxY;
+  }
+
+  function boxTouches(b, s) {
+    const bb = shapesBBox([s]);
+    if (bb.maxX < b.minX || bb.minX > b.maxX || bb.maxY < b.minY || bb.minY > b.maxY) return false;
+    const rings = worldRings(s);
+    const closed = isClosed(s);
+    // Any point of an outline inside the box?
+    if (rings.some((r) => r.some((p) => inBox(b, p)))) return true;
+    // Any outline edge crossing an edge of the box?
+    const corners = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
+    const crossesBox = (p, q) => corners.some((c, i) => segmentsCross(p, q, c, corners[(i + 1) % 4]));
+    return rings.some((r) => r.some((p, i) => (i < r.length - 1 || (closed && r.length > 2)) && crossesBox(p, r[(i + 1) % r.length])));
+  }
+
   function selectUp() {
     // A plain click (no drag) on a shape inside a multi-selection selects just that shape.
     if (drag?.kind === 'move' && !drag.started) {
@@ -200,12 +233,22 @@ export function createTools(view) {
       const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
       const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
       if (screenDist(drag.a, drag.b) > DRAG_START_PX) {
-        const hits = appState.doc.shapes.filter((s) => {
-          if (!s.visible) return false;
-          const b = shapesBBox([s]);
-          return b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY;
-        }).map((s) => s.id);
-        setSelection([...drag.base, ...withGroups(hits)]);
+        const box = { minX, minY, maxX, maxY };
+        const crossing = drag.b[0] < drag.a[0];
+        const hit = new Set(appState.doc.shapes.filter((s) => s.visible && (crossing ? boxTouches(box, s) : boxEncloses(box, s))).map((s) => s.id));
+        // A group counts as one object: an enclosing box must hold all of it, a crossing box
+        // only has to touch part of it.
+        const picked = [];
+        const seen = new Set();
+        for (const id of hit) {
+          const top = topGroupId(getShape(id));
+          if (!top) { picked.push(id); continue; }
+          if (seen.has(top)) continue;
+          seen.add(top);
+          const members = groupMembers(top);
+          if (crossing || members.every((m) => hit.has(m) || !getShape(m).visible)) picked.push(...members);
+        }
+        setSelection([...drag.base, ...picked]);
       }
     }
     drag = null;
@@ -445,9 +488,22 @@ export function createTools(view) {
       const s = shapeAt(ev.world);
       if (s?.type === 'text') { setSelection([s.id]); focusTextEditor(); }
       else if (s?.type === 'path') { setSelection([s.id]); setTool('node'); }
+      else if (s && canConvertToPath(s)) {
+        setSelection([s.id]);
+        const count = convertToPath([s]);
+        setTool('node');
+        setStatus(`${s.name} is now an editable path with ${count} nodes (Ctrl+Z to undo)`);
+      }
     }
     if (appState.tool === 'pen' && draw) finishPen(draw.nodes.length >= 3);
   }
+
+  // Right-click: only the node tool has a menu so far.
+  function contextmenu(ev) {
+    return appState.tool === 'node' ? nodeTool.contextmenu(ev) : false;
+  }
+
+  function leave() { nodeTool.leave(); }
 
   // Returns true when the key was used by the active tool.
   function key(e) {
@@ -502,10 +558,12 @@ export function createTools(view) {
         ctx.fillStyle = ACCENT; ctx.fill();
       }
       if (drag?.kind === 'marquee') {
+        // Red, solid: enclosing (dragging right). Green, dashed: crossing (dragging left).
         const [ax, ay] = view.toScreen(drag.a), [bx, by] = view.toScreen(drag.b);
-        ctx.fillStyle = 'rgba(240,138,36,0.08)';
-        ctx.strokeStyle = ACCENT;
-        ctx.setLineDash([4, 3]);
+        const crossing = drag.b[0] < drag.a[0];
+        ctx.fillStyle = crossing ? 'rgba(76,195,138,0.10)' : 'rgba(239,91,91,0.10)';
+        ctx.strokeStyle = crossing ? '#4cc38a' : '#ef5b5b';
+        ctx.setLineDash(crossing ? [5, 4] : []);
         ctx.fillRect(ax, ay, bx - ax, by - ay);
         ctx.strokeRect(ax, ay, bx - ax, by - ay);
         ctx.setLineDash([]);
@@ -533,7 +591,7 @@ export function createTools(view) {
   }
 
   log.info('tools ready');
-  return { down, move, up, dblclick, key, drawOverlay, setTool };
+  return { down, move, up, dblclick, key, drawOverlay, setTool, contextmenu, leave };
 }
 
 export function normalizeAngle(a) {

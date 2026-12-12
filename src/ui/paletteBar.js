@@ -8,6 +8,9 @@ export function initPaletteBar() {
   const select = document.getElementById('paletteSelect');
   const box = document.getElementById('swatches');
   const customBox = document.getElementById('customSwatches');
+  const projectBox = document.getElementById('projectSwatches');
+  const projectSep = document.getElementById('projectColorsSep');
+  const projectLabel = document.getElementById('projectColorsLabel');
   const addBtn = document.getElementById('btnAddColor');
   const dialog = document.getElementById('colorDialog');
   const form = document.getElementById('colorForm');
@@ -45,6 +48,13 @@ export function initPaletteBar() {
     box.replaceChildren(...palette.colors.map((c) => swatch(c, palette.name, false)));
     const mine = customColors();
     customBox.replaceChildren(...mine.map((c) => swatch(c, 'My colors', true)));
+    // Colors carried by the document (imports, opened projects) that are still in use.
+    const used = new Set(appState.doc.shapes.map((s) => s.colorId));
+    const project = Object.entries(appState.doc.embeddedColors || {})
+      .filter(([id]) => used.has(id) || appState.currentFilament === id)
+      .map(([id, c]) => ({ id, ...c }));
+    projectBox.replaceChildren(...project.map((c) => swatch(c, 'In this project', false)));
+    projectSep.hidden = projectLabel.hidden = !project.length;
   }
 
   addBtn.addEventListener('click', () => {
@@ -59,7 +69,7 @@ export function initPaletteBar() {
   });
 
   subscribe((s, patch) => {
-    if ('activePalette' in patch || 'colorsVersion' in patch || 'currentFilament' in patch) render();
+    if ('activePalette' in patch || 'colorsVersion' in patch || 'currentFilament' in patch || 'doc' in patch || 'docVersion' in patch) render();
   });
   render();
 }

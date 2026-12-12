@@ -1,19 +1,24 @@
-// Curved paths. A path is a list of nodes; each node is a point with optional curve handles:
+// Curved paths. A path is one or more outlines, each a list of nodes; each node is a point with optional curve handles:
 //   { p: [x, y], i: [x, y] | null (handle towards the previous node), o: [x, y] | null, smooth }
 // In a shape's params the coordinates are normalised to its box ([-0.5, 0.5], like other paths);
 // tools work on "local" nodes in mm (centred on the shape, before rotation).
+// params.nodes is outline 0. A closed path may hold more outlines in params.more (each a node
+// list, always closed): separate pieces and holes, filled even-odd (a ring inside a ring is a hole).
 
 const SEG_MM = 0.4;   // curves are flattened into straight pieces about this long
 const KAPPA = 0.5522847498; // handle length for a quarter circle
 
 const cloneNode = (n) => ({ p: [...n.p], i: n.i ? [...n.i] : null, o: n.o ? [...n.o] : null, smooth: !!n.smooth });
 
-// Normalised nodes of a path shape (older files store plain points).
-export function pathNodes(shape) {
+// Normalised nodes of outline c of a path shape (older files store plain points).
+export function pathNodes(shape, c = 0) {
   const p = shape.params;
+  if (c > 0) return p.more?.[c - 1] || [];
   if (Array.isArray(p.nodes)) return p.nodes;
   return (p.pts || []).map((pt) => ({ p: pt, i: null, o: null, smooth: false }));
 }
+
+export const contourCount = (shape) => 1 + (shape.params.more?.length || 0);
 
 const scaleNode = (n, sx, sy) => ({
   p: [n.p[0] * sx, n.p[1] * sy],
@@ -22,8 +27,13 @@ const scaleNode = (n, sx, sy) => ({
   smooth: !!n.smooth,
 });
 
-export function localNodes(shape) {
-  return pathNodes(shape).map((n) => scaleNode(n, shape.width, shape.height));
+export function localNodes(shape, c = 0) {
+  return pathNodes(shape, c).map((n) => scaleNode(n, shape.width, shape.height));
+}
+
+// Every outline's local nodes.
+export function localContours(shape) {
+  return Array.from({ length: contourCount(shape) }, (_, c) => localNodes(shape, c));
 }
 
 // ---------- flattening ----------
@@ -214,8 +224,8 @@ export function shapeToLocalNodes(shape, polygonPoints) {
 
 // Normalise local nodes (mm) into box-relative params; the box is the flattened outline's
 // bounds. Returns { cx, cy (local offset of the new centre), width, height, nodes }.
-export function normalizeNodes(nodes, closed) {
-  const pts = flattenNodes(nodes, closed);
+export function normalizeNodes(nodes, closed, more = []) {
+  const pts = [nodes, ...more].flatMap((list) => flattenNodes(list, closed || list !== nodes));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of pts) {
     if (x < minX) minX = x; if (x > maxX) maxX = x;
@@ -225,8 +235,197 @@ export function normalizeNodes(nodes, closed) {
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
   const nx = (v) => (width ? (v - cx) / width : 0), ny = (v) => (height ? (v - cy) / height : 0);
   const norm = (q) => (q ? [nx(q[0]), ny(q[1])] : null);
-  return {
-    cx, cy, width, height,
-    nodes: nodes.map((n) => ({ p: norm(n.p), i: norm(n.i), o: norm(n.o), smooth: !!n.smooth })),
+  const normList = (list) => list.map((n) => ({ p: norm(n.p), i: norm(n.i), o: norm(n.o), smooth: !!n.smooth }));
+  return { cx, cy, width, height, nodes: normList(nodes), more: more.map(normList) };
+}
+
+// ---------- fitting curves to a traced outline ----------
+// A closed polyline (mm) becomes a few nodes: sharp turns stay corners, the rest is fitted with
+// smooth cubic curves (Schneider's method) to within tol mm. Straight stretches stay straight.
+export function fitClosedRing(ring, tol = 0.05) {
+  let pts = [];
+  for (const p of ring) if (!pts.length || Math.hypot(p[0] - pts.at(-1)[0], p[1] - pts.at(-1)[1]) > 1e-6) pts.push(p);
+  while (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) <= 1e-6) pts.pop();
+  const n = pts.length;
+  if (n < 3) return pts.map((p) => ({ p: [...p], i: null, o: null, smooth: false }));
+  const corners = findCorners(pts);
+  const segs = [];
+  // Runs between corners (or the whole loop from point 0 when there are none).
+  const starts = corners.length ? corners : [0];
+  for (let r = 0; r < starts.length; r++) {
+    const a = starts[r], b = r + 1 < starts.length ? starts[r + 1] : starts[0] + n;
+    const run = [];
+    for (let k = a; k <= b; k++) run.push(pts[k % n]);
+    let t1, t2;
+    if (corners.length) {
+      t1 = endTangent(run, false); t2 = endTangent(run, true);
+    } else {
+      const d = norm2(sub2(pts[1], pts[n - 1]));
+      t1 = d; t2 = [-d[0], -d[1]];
+    }
+    const from = segs.length;
+    fitCubic(run, 0, run.length - 1, t1, t2, tol, segs, 0);
+    if (corners.length) segs[from].startsRun = true;
+  }
+  // Node k starts segment k; its in-handle is the end handle of the segment before it.
+  const near0 = (h, p) => !h || Math.hypot(h[0] - p[0], h[1] - p[1]) < 1e-9;
+  return segs.map((sg, k) => {
+    const prev = segs[(k - 1 + segs.length) % segs.length];
+    const i = near0(prev.c2, sg.p0) ? null : [...prev.c2];
+    const o = near0(sg.c1, sg.p0) ? null : [...sg.c1];
+    return { p: [...sg.p0], i, o, smooth: !sg.startsRun && !!(i && o) };
+  });
+}
+
+const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const len2 = (a) => Math.hypot(a[0], a[1]);
+const norm2 = (a) => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };
+const dot2 = (a, b) => a[0] * b[0] + a[1] * b[1];
+
+// Indices of sharp turns: the direction over ~reach mm before and after a point differs by more
+// than 40 degrees. Only the sharpest point of each turn is kept.
+function findCorners(pts) {
+  const n = pts.length;
+  let perim = 0;
+  for (let k = 0; k < n; k++) perim += len2(sub2(pts[(k + 1) % n], pts[k]));
+  const reach = Math.min(0.4, perim / 12);
+  const away = (k, dir) => {
+    let d = 0, j = k;
+    for (let s = 0; s < n - 1; s++) {
+      const nj = (j + dir + n) % n;
+      d += len2(sub2(pts[nj], pts[j]));
+      j = nj;
+      if (d >= reach) break;
+    }
+    return pts[j];
   };
+  const turn = pts.map((p, k) => {
+    const a = norm2(sub2(p, away(k, -1))), b = norm2(sub2(away(k, 1), p));
+    return Math.acos(Math.max(-1, Math.min(1, dot2(a, b))));
+  });
+  // Also catch sharp corners of sparse outlines (polygons), where the neighbours themselves are far.
+  const local = pts.map((p, k) => {
+    const a = norm2(sub2(p, pts[(k - 1 + n) % n])), b = norm2(sub2(pts[(k + 1) % n], p));
+    return Math.acos(Math.max(-1, Math.min(1, dot2(a, b))));
+  });
+  const LIM = 40 * Math.PI / 180;
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const isSparse = len2(sub2(pts[k], pts[(k - 1 + n) % n])) >= reach && len2(sub2(pts[(k + 1) % n], pts[k])) >= reach;
+    const v = isSparse ? local[k] : turn[k];
+    if (v < LIM) continue;
+    // Sharpest within the turn: no neighbour within reach turns more.
+    let best = true;
+    for (const dir of [-1, 1]) {
+      let d = 0, j = k;
+      for (let s = 0; s < n - 1 && best; s++) {
+        const nj = (j + dir + n) % n;
+        d += len2(sub2(pts[nj], pts[j]));
+        j = nj;
+        if (d > reach) break;
+        const vj = turn[j];
+        if (vj > v || (vj === v && j < k)) best = false;
+      }
+    }
+    if (best || isSparse) out.push(k);
+  }
+  return out;
+}
+
+// Unit tangent leaving the start of a run (or entering its end, pointing backwards).
+function endTangent(run, atEnd) {
+  const m = run.length;
+  const p0 = atEnd ? run[m - 1] : run[0];
+  let q = atEnd ? run[m - 2] : run[1];
+  let d = 0;
+  for (let s = 1; s < m; s++) {
+    q = atEnd ? run[m - 1 - s] : run[s];
+    d = len2(sub2(q, p0));
+    if (d > 0.15 || s >= 3) break;
+  }
+  return norm2(sub2(q, p0));
+}
+
+function fitCubic(P, first, last, t1, t2, tol, out, depth) {
+  const p0 = P[first], p3 = P[last];
+  // Straight stretch: every point within tol of the chord.
+  let straight = true;
+  for (let k = first + 1; k < last && straight; k++) if (distToChord(P[k], p0, p3) > tol) straight = false;
+  if (straight || last - first < 2) { out.push({ p0, c1: null, c2: null, p3 }); return; }
+  let u = chordParams(P, first, last);
+  let bez = generate(P, first, last, u, t1, t2);
+  let [err, split] = maxError(P, first, last, bez, u);
+  if (err < tol) { out.push(bez); return; }
+  if (err < tol * 4) {
+    for (let it = 0; it < 6; it++) {
+      u = reparam(P, first, last, u, bez);
+      bez = generate(P, first, last, u, t1, t2);
+      [err, split] = maxError(P, first, last, bez, u);
+      if (err < tol) { out.push(bez); return; }
+    }
+  }
+  if (depth > 30 || last - first < 3) { out.push(bez); return; }
+  split = Math.max(first + 1, Math.min(last - 1, split));
+  const tc = norm2(sub2(P[split - 1], P[split + 1]));
+  fitCubic(P, first, split, t1, tc, tol, out, depth + 1);
+  fitCubic(P, split, last, [-tc[0], -tc[1]], t2, tol, out, depth + 1);
+}
+
+function distToChord(p, a, b) {
+  const d = sub2(b, a), l2 = dot2(d, d);
+  const t = l2 ? Math.max(0, Math.min(1, dot2(sub2(p, a), d) / l2)) : 0;
+  return len2(sub2(p, [a[0] + d[0] * t, a[1] + d[1] * t]));
+}
+
+function chordParams(P, first, last) {
+  const u = [0];
+  for (let k = first + 1; k <= last; k++) u.push(u.at(-1) + len2(sub2(P[k], P[k - 1])));
+  const total = u.at(-1) || 1;
+  return u.map((v) => v / total);
+}
+
+const bez3 = (b, t) => {
+  const s = 1 - t;
+  return [0, 1].map((i) => s * s * s * b.p0[i] + 3 * s * s * t * b.c1[i] + 3 * s * t * t * b.c2[i] + t * t * t * b.p3[i]);
+};
+
+function generate(P, first, last, u, t1, t2) {
+  const p0 = P[first], p3 = P[last];
+  let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+  for (let k = 0; k < u.length; k++) {
+    const t = u[k], s = 1 - t;
+    const b0 = s * s * s, b1 = 3 * s * s * t, b2 = 3 * s * t * t, b3 = t * t * t;
+    const a1 = [t1[0] * b1, t1[1] * b1], a2 = [t2[0] * b2, t2[1] * b2];
+    c00 += dot2(a1, a1); c01 += dot2(a1, a2); c11 += dot2(a2, a2);
+    const tmp = sub2(P[first + k], [p0[0] * (b0 + b1) + p3[0] * (b2 + b3), p0[1] * (b0 + b1) + p3[1] * (b2 + b3)]);
+    x0 += dot2(a1, tmp); x1 += dot2(a2, tmp);
+  }
+  const det = c00 * c11 - c01 * c01;
+  let al = det ? (x0 * c11 - x1 * c01) / det : 0;
+  let ar = det ? (c00 * x1 - c01 * x0) / det : 0;
+  const segLen = len2(sub2(p3, p0)), eps = 1e-6 * segLen;
+  if (al < eps || ar < eps) al = ar = segLen / 3;
+  return { p0, c1: [p0[0] + t1[0] * al, p0[1] + t1[1] * al], c2: [p3[0] + t2[0] * ar, p3[1] + t2[1] * ar], p3 };
+}
+
+function maxError(P, first, last, bez, u) {
+  let max = 0, at = Math.floor((first + last) / 2);
+  for (let k = first + 1; k < last; k++) {
+    const d = len2(sub2(bez3(bez, u[k - first]), P[k]));
+    if (d > max) { max = d; at = k; }
+  }
+  return [max, at];
+}
+
+function reparam(P, first, last, u, b) {
+  return u.map((t, k) => {
+    const p = P[first + k], s = 1 - t;
+    const q = bez3(b, t);
+    const d1 = [0, 1].map((i) => 3 * (s * s * (b.c1[i] - b.p0[i]) + 2 * s * t * (b.c2[i] - b.c1[i]) + t * t * (b.p3[i] - b.c2[i])));
+    const d2 = [0, 1].map((i) => 6 * (s * (b.c2[i] - 2 * b.c1[i] + b.p0[i]) + t * (b.p3[i] - 2 * b.c2[i] + b.c1[i])));
+    const diff = sub2(q, p);
+    const den = dot2(d1, d1) + dot2(diff, d2);
+    const nt = den ? t - dot2(diff, d1) / den : t;
+    return Math.max(0, Math.min(1, nt));
+  });
 }

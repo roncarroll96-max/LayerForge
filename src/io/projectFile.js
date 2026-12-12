@@ -2,20 +2,26 @@
 // Version 2 (0.3) adds heights, stacking and groups; version 1 files open with default heights.
 import { appState, blankDocument } from '../core/appState.js';
 import { colorsToEmbed } from '../core/colors.js';
-import { DEFAULT_BASE_THICKNESS } from '../core/document.js';
+import { DEFAULT_BASE_THICKNESS, pruneGroups } from '../core/document.js';
+import { meshesForDoc, loadMeshes } from '../core/meshStore.js';
 
 export const FORMAT = 'layerforge-project';
 export const FORMAT_VERSION = 2;
-const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region', 'text']);
+const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region', 'text', 'mesh']);
 const isRing = (r) => Array.isArray(r) && r.length >= 3 && r.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
 const pt = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+const validNodes = (list, min) => Array.isArray(list) && list.length >= min
+  && list.every((n) => pt(n?.p) && (n.i == null || pt(n.i)) && (n.o == null || pt(n.o)));
 const validPath = (p) => (Array.isArray(p?.nodes)
-  ? p.nodes.length >= 2 && p.nodes.every((n) => pt(n?.p) && (n.i == null || pt(n.i)) && (n.o == null || pt(n.o)))
+  ? validNodes(p.nodes, 2) && (p.more == null || (p.closed && Array.isArray(p.more) && p.more.every((l) => validNodes(l, 3))))
   : Array.isArray(p?.pts) && p.pts.length >= 2 && p.pts.every(pt));
 const validText = (p) => typeof p?.text === 'string' && p.font && typeof p.font.key === 'string'
   && Array.isArray(p.pieces) && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const validRegion = (p) => Array.isArray(p?.pieces) && p.pieces.length > 0
   && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
+const validMesh = (p, loaded) => typeof p?.meshId === 'string' && loaded.has(p.meshId)
+  && [p.natural?.w, p.natural?.h, p.natural?.d].every((v) => Number.isFinite(v) && v > 0)
+  && Array.isArray(p.pieces) && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
 export function serializeProject(doc) {
@@ -28,6 +34,7 @@ export function serializeProject(doc) {
     colors: colorsToEmbed(doc),
     groups: doc.groups,
     shapes: doc.shapes,
+    meshes: meshesForDoc(doc),
   }, null, 2);
 }
 
@@ -45,14 +52,22 @@ export function parseProject(text, fileName = 'Untitled') {
   }
   if (!Array.isArray(data.shapes)) throw new Error('The project file is damaged: it has no shape list.');
 
-  const groups = data.groups && typeof data.groups === 'object' ? data.groups : {};
+  const groups = {};
+  if (data.groups && typeof data.groups === 'object') {
+    for (const [id, g] of Object.entries(data.groups)) {
+      if (!g || typeof g !== 'object') continue;
+      groups[id] = { name: String(g.name || 'Group'), parentId: g.parentId ? String(g.parentId) : null };
+    }
+  }
   const shapes = [];
   const skipped = [];
+  const loadedMeshes = loadMeshes(data.meshes);
   for (const s of data.shapes) {
     if (!s || !SHAPE_TYPES.has(s.type) || ![s.x, s.y, s.width, s.height].every(Number.isFinite)
       || (s.type === 'region' && !validRegion(s.params))
       || (s.type === 'path' && !validPath(s.params))
-      || (s.type === 'text' && !validText(s.params))) {
+      || (s.type === 'text' && !validText(s.params))
+      || (s.type === 'mesh' && !validMesh(s.params, loadedMeshes))) {
       skipped.push(s?.name || '(unnamed)');
       continue;
     }
@@ -79,6 +94,7 @@ export function parseProject(text, fileName = 'Untitled') {
   doc.name = fileName.replace(/\.lfp$/i, '');
   doc.shapes = shapes;
   doc.groups = groups;
+  pruneGroups(doc); // nested groups: cut loops and links to missing groups
   doc.embeddedColors = data.colors && typeof data.colors === 'object' ? data.colors : {};
   const plate = data.plate && Number.isFinite(data.plate.width) && Number.isFinite(data.plate.depth)
     ? { width: data.plate.width, depth: data.plate.depth }

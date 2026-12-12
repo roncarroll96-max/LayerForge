@@ -20,6 +20,7 @@ export function initKeyboard({ fileCommands, view2d }) {
     // File shortcuts work in every mode.
     if (ctrl && k === 's') { e.preventDefault(); e.shiftKey ? fileCommands.saveAs() : fileCommands.save(); return; }
     if (ctrl && k === 'o') { e.preventDefault(); fileCommands.open(); return; }
+    if (ctrl && k === 'i') { e.preventDefault(); fileCommands.import(); return; }
     if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
 

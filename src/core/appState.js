@@ -6,7 +6,7 @@ export function blankDocument() {
   return {
     name: 'Untitled',
     shapes: [],          // bottom-most first
-    groups: {},          // groupId -> { name }
+    groups: {},          // groupId -> { name, parentId } (groups can sit inside groups)
     embeddedColors: {},  // custom colors carried inside an opened project file
     fileHandle: null,    // where Save writes (File System Access API), if known
     dirty: false,
@@ -28,9 +28,12 @@ export const appState = {
   lockProportions: true,
 
   nodeSelection: [],       // node tool: selected node indices of the selected path
+  nodeContour: 0,          // node tool: which outline of the selected path is being edited
   textDefaults: null,      // last used text settings (font, size, spacing, align)
   fontsVersion: 0,         // bumps when more fonts become available
   offset: { distance: 2, corners: 'round' },  // last used Offset settings
+  circleLevel: 'near',     // Circles tools: how far from round still counts
+  silhouette: { border: 2, joinGaps: 0, thickness: 2, keepHoles: false, lift: true }, // last used Silhouette settings
   preview: { status: 'idle', shapes: 0, colors: 0, triangles: 0, buildMs: 0, problems: [] },
 
   currentFilament: 'orange',

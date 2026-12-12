@@ -33,13 +33,12 @@ export function shapeToPaths(shape) {
   return paths;
 }
 
-function clip(type, subject, clipPaths) {
+function clip(type, subject, clipPaths, fill = ClipperLib.PolyFillType.pftNonZero) {
   const c = new ClipperLib.Clipper();
   c.AddPaths(subject, ClipperLib.PolyType.ptSubject, true);
   if (clipPaths) c.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
   const tree = new ClipperLib.PolyTree();
-  const nz = ClipperLib.PolyFillType.pftNonZero;
-  c.Execute(type, tree, nz, nz);
+  c.Execute(type, tree, fill, fill);
   return tree;
 }
 
@@ -103,7 +102,122 @@ export function piecesArea(pieces) {
 
 // Raw outlines (e.g. font glyphs) -> clean pieces, using the non-zero rule so letters keep
 // their holes whichever direction the font draws them.
-export function piecesFromRings(rings) {
+// rule: 'nonzero' | 'evenodd' (SVG fill rules).
+export function piecesFromRings(rings, rule = 'nonzero') {
   const paths = rings.filter((r) => r.length >= 3).map(toPath);
-  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, paths));
+  const fill = rule === 'evenodd' ? ClipperLib.PolyFillType.pftEvenOdd : ClipperLib.PolyFillType.pftNonZero;
+  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, paths, null, fill));
+}
+
+// Area covered by a stroked outline (an SVG stroke): rings grown by half the width on both sides.
+// openFlags[i] = true leaves ring i open (stroke ends are not joined). cap/join follow SVG names.
+export function strokePieces(rings, openFlags, width, { join = 'miter', cap = 'butt' } = {}) {
+  const jt = join === 'round' ? ClipperLib.JoinType.jtRound : join === 'bevel' ? ClipperLib.JoinType.jtSquare : ClipperLib.JoinType.jtMiter;
+  const openEnd = cap === 'round' ? ClipperLib.EndType.etOpenRound : cap === 'square' ? ClipperLib.EndType.etOpenSquare : ClipperLib.EndType.etOpenButt;
+  const co = new ClipperLib.ClipperOffset(MITER_LIMIT, ARC_TOLERANCE * SCALE);
+  rings.forEach((r, i) => {
+    if (r.length < 2) return;
+    co.AddPath(toPath(r), jt, openFlags?.[i] ? openEnd : ClipperLib.EndType.etClosedLine);
+  });
+  const out = new ClipperLib.Paths();
+  co.Execute(out, (width / 2) * SCALE);
+  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, out));
+}
+
+// Union of several piece lists into one clean list.
+export function mergePieces(...lists) {
+  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, lists.flat().length ? piecesToPaths(lists.flat()) : []));
+}
+
+// Pieces minus other pieces.
+export function subtractPieces(pieces, cutters) {
+  if (!cutters.length) return pieces;
+  return treeToPieces(clip(ClipperLib.ClipType.ctDifference, piecesToPaths(pieces), piecesToPaths(cutters)));
+}
+
+// Area shared by two piece lists.
+export function intersectPieces(a, b) {
+  if (!a.length || !b.length) return [];
+  return treeToPieces(clip(ClipperLib.ClipType.ctIntersection, piecesToPaths(a), piecesToPaths(b)));
+}
+
+// Grow (> 0) or shrink (< 0) a list of pieces.
+export function growPieces(pieces, distance, corners = 'round') {
+  if (!distance || !pieces.length) return pieces;
+  const join = corners === 'sharp' ? ClipperLib.JoinType.jtMiter : ClipperLib.JoinType.jtRound;
+  const co = new ClipperLib.ClipperOffset(MITER_LIMIT, ARC_TOLERANCE * SCALE);
+  co.AddPaths(piecesToPaths(pieces), join, ClipperLib.EndType.etClosedPolygon);
+  const tree = new ClipperLib.PolyTree();
+  co.Execute(tree, distance * SCALE);
+  return treeToPieces(tree);
+}
+
+// The pieces with every hole filled in (islands inside holes disappear into the fill).
+export function fillHoles(pieces) {
+  if (!pieces.length) return pieces;
+  const outers = pieces.map((pc) => oriented(toPath(pc.outer), true));
+  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, outers)).map((pc) => ({ outer: pc.outer, holes: [] }));
+}
+
+// One outline around a set of piece lists: their union, grown by `border`. Parts closer than about
+// `joinGaps` join into one piece: everything grows by joinGaps (plus the border) and then shrinks
+// back by joinGaps, which leaves solid bridges even between round parts. Holes are filled unless
+// keepHoles is set.
+export function silhouettePieces(pieces, { border = 0, joinGaps = 0, keepHoles = false } = {}) {
+  let out = mergePieces(pieces);
+  if (!keepHoles) out = fillHoles(out);
+  if (joinGaps > 0) {
+    out = growPieces(out, joinGaps + Math.max(0, border));
+    if (!keepHoles) out = fillHoles(out); // gaps closed into rings stay filled
+    out = growPieces(out, -joinGaps + Math.min(0, border));
+  } else if (border) {
+    out = growPieces(out, border);
+  }
+  if (!keepHoles) out = fillHoles(out); // shrinking can open new holes; growing can't
+  return out;
+}
+
+// Outline of a triangle mesh seen from above: the union of its triangles projected onto the
+// plate. upOnly (for closed meshes) uses only the triangles facing up, which is twice as fast.
+// Unions in batches to stay fast.
+export function meshSilhouette(positions, triangles, { upOnly = false } = {}) {
+  const batches = [];
+  let batch = [];
+  const flush = () => {
+    if (!batch.length) return;
+    batches.push(clipPaths(batch));
+    batch = [];
+  };
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i] * 3, b = triangles[i + 1] * 3, c = triangles[i + 2] * 3;
+    const ax = positions[a], ay = positions[a + 1], bx = positions[b], by = positions[b + 1], cx = positions[c], cy = positions[c + 1];
+    const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    // For a closed mesh, the triangles facing up cover the whole footprint (and so do the ones
+    // facing down, which is what "up" means if a file's triangles face the wrong way).
+    if ((upOnly && cross <= 1e-9) || Math.abs(cross) <= 1e-9) continue;
+    const A = { X: Math.round(ax * SCALE), Y: Math.round(ay * SCALE) };
+    const B = { X: Math.round(bx * SCALE), Y: Math.round(by * SCALE) };
+    const C = { X: Math.round(cx * SCALE), Y: Math.round(cy * SCALE) };
+    batch.push(cross > 0 ? [A, B, C] : [A, C, B]);
+    if (batch.length >= 4000) flush();
+  }
+  flush();
+  // Merge the batches pairwise until one is left.
+  let level = batches;
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) next.push(i + 1 < level.length ? clipPaths([...level[i], ...level[i + 1]]) : level[i]);
+    level = next;
+  }
+  const merged = level[0] || [];
+  const tree = clip(ClipperLib.ClipType.ctUnion, ClipperLib.Clipper.CleanPolygons(merged, 0.01 * SCALE));
+  return treeToPieces(tree);
+}
+
+function clipPaths(paths) {
+  const c = new ClipperLib.Clipper();
+  c.AddPaths(paths, ClipperLib.PolyType.ptSubject, true);
+  const out = new ClipperLib.Paths();
+  c.Execute(ClipperLib.ClipType.ctUnion, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
+  return out;
 }

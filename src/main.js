@@ -12,6 +12,7 @@ import { initObjectsPanel } from './ui/objectsPanel.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
 import { initKeyboard } from './ui/keyboard.js';
+import { initImport } from './ui/importFlow.js';
 import { export3MF } from './ui/exportFlow.js';
 import { createPreviewBuilder } from './cad/modelBuilder.js';
 import { cad } from './cad/cadClient.js';
@@ -26,7 +27,8 @@ initToolStrip(document.getElementById('toolStrip'), { onFit: () => view2d.fitPla
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
 initPaletteBar();
-const fileCommands = initFileMenu({ setStatus });
+const importer = initImport({ setStatus });
+const fileCommands = initFileMenu({ setStatus, onImport: importer.open });
 initKeyboard({ fileCommands, view2d });
 
 restoreInstalledFonts(); // no prompt: only if permission was given before
@@ -96,7 +98,7 @@ document.getElementById('btnExport').addEventListener('click', runExport);
 document.getElementById('btnExport2').addEventListener('click', runExport);
 
 // Development-only handle for testing from the browser console; not included in built versions.
-if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, export3MF, cad };
+if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, export3MF, cad, importer };
 
 // ---------- CAD engine ----------
 cad.init()

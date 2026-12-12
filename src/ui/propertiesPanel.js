@@ -2,14 +2,15 @@
 // loses focus. Positions are shape centres, in mm, with Y pointing up like the printer bed.
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, dependentsOf, sitOnShapeBelow,
+  selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, dependentsOf, sitOnShapeBelow, topGroupId,
 } from '../core/document.js';
 import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import {
   unionSelected, differenceSelected, intersectionSelected, combineSelected, breakApartSelected,
-  canBreakApart, offsetSelected, alignSelected, distributeSelected,
+  canBreakApart, offsetSelected, alignSelected, distributeSelected, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
 } from '../core/shapeCommands.js';
+import { CIRCLE_LEVELS } from '../core/circles.js';
 import { setStatus } from './shell.js';
 import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
 import {
@@ -17,8 +18,9 @@ import {
 } from '../text/fonts.js';
 import {
   canConvertToPath, convertSelectedToPath, joinSelectedLines, smoothSelectedNodes, cornerSelectedNodes,
-  deleteSelectedNodes, addNodesBetweenSelected, joinEnds, breakAtSelected,
+  deleteSelectedNodes, addNodesBetweenSelected, joinEnds, breakAtSelected, activeContour, deleteActiveContour,
 } from '../core/nodeCommands.js';
+import { contourCount } from '../core/pathNodes.js';
 import { normalizeAngle } from '../view2d/tools2d.js';
 
 const fmt = (n) => (Math.round(n * 100) / 100).toString();
@@ -29,7 +31,8 @@ export function initPropertiesPanel(body, title) {
   function render() {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none')
-      + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}` : ''}`;
+      + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
+      + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`;
     if (sig !== signature || !body.contains(document.activeElement)) {
       signature = sig;
       body.replaceChildren();
@@ -175,6 +178,13 @@ export function initPropertiesPanel(body, title) {
       info.textContent = `${pieces} piece${pieces > 1 ? 's' : ''}${holes ? `, ${holes} hole${holes > 1 ? 's' : ''}` : ''}`;
       section('Shape');
       body.appendChild(info);
+    } else if (s.type === 'mesh') {
+      const n = s.params.natural;
+      const info = document.createElement('p');
+      info.className = 'hint small';
+      info.textContent = `Imported model · ${Number(s.params.triangles || 0).toLocaleString()} triangles · original size ${n.w.toFixed(1)} × ${n.h.toFixed(1)} × ${n.d.toFixed(1)} mm. Thickness below sets its height.`;
+      section('Model');
+      body.appendChild(info);
     } else if (s.type === 'path' && !isClosed(s)) {
       section('Line');
       row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
@@ -183,7 +193,7 @@ export function initPropertiesPanel(body, title) {
     if (s.type === 'text') renderText(s);
     if (s.type === 'path') renderNodes(s);
     else if (canConvertToPath(s)) {
-      buttonGrid([cmdButton('Convert to path', 'Turn this shape into a path whose nodes you can edit with the node tool (A)', convertSelectedToPath)], 1);
+      buttonGrid([cmdButton('Convert to path', 'Turn this shape into a path whose nodes you can edit with the node tool (A). Outlines and holes each get their own nodes. Clicking the shape with the node tool does the same.', convertSelectedToPath)], 1);
     }
     renderShapeTools([s]);
     renderHeight([s]);
@@ -331,6 +341,13 @@ export function initPropertiesPanel(body, title) {
     info.className = 'hint small';
     info.textContent = n ? `${n} node${n > 1 ? 's' : ''} selected` : 'Click a node to select it; Shift+click or drag a box for more';
     body.appendChild(info);
+    const outlines = contourCount(s);
+    if (outlines > 1) {
+      const where = document.createElement('p');
+      where.className = 'hint small';
+      where.textContent = `Editing outline ${activeContour(s) + 1} of ${outlines} (pieces and holes): click another outline to edit it`;
+      body.appendChild(where);
+    }
     const btns = [
       cmdButton('Smooth', 'Round the selected nodes so the curve flows through them (or double-click a node)', smoothSelectedNodes),
       cmdButton('Corner', 'Make the selected nodes sharp corners with straight sides', cornerSelectedNodes),
@@ -341,10 +358,21 @@ export function initPropertiesPanel(body, title) {
     else btns.push(cmdButton('Break here', 'Open the shape at the selected node, turning it into a line', breakAtSelected));
     for (const b of btns.slice(0, 4)) b.disabled = !n;
     if (s.params.closed) btns[4].disabled = n !== 1;
+    if (outlines > 1) btns.push(cmdButton('Delete outline', 'Remove the whole outline being edited (a piece or a hole)', deleteActiveContour));
     buttonGrid(btns);
   }
 
   function renderShapeTools(shapes) {
+    if (shapes.some((s) => s.type === 'mesh')) {
+      section('Shape tools');
+      const info = document.createElement('p');
+      info.className = 'hint small';
+      info.textContent = 'Imported models (STL/3MF) can be moved, sized, turned, raised and recolored. Combining and offset come later.';
+      body.appendChild(info);
+      renderSilhouette();
+      renderAlign(shapes);
+      return;
+    }
     if (shapes.length >= 2 || canBreakApart(shapes)) {
       section('Combine shapes');
       const btns = [];
@@ -382,8 +410,52 @@ export function initPropertiesPanel(body, title) {
       cmdButton('Offset copy', 'Make a new grown or shrunk shape just below this one, for a border or backplate', run('copy')),
       cmdButton('Offset shape', 'Grow or shrink this shape itself', run('replace')),
     ]);
+    renderCircles();
+    renderSilhouette();
+    renderAlign(shapes);
+  }
 
-    const units = new Set(shapes.map((s) => s.groupId || s.id)).size;
+  // Perfect circles from wobbly ones (traced pictures often have slightly-off circles).
+  function renderCircles() {
+    section('Circles');
+    const wrap = document.createElement('label');
+    wrap.className = 'field';
+    wrap.title = 'How far from round an outline may be and still count as a circle';
+    const span = document.createElement('span');
+    span.textContent = 'Accept';
+    const sel = document.createElement('select');
+    sel.className = 'palette-select';
+    for (const [id, l] of Object.entries(CIRCLE_LEVELS)) if (id !== 'off') sel.add(new Option(l.label, id));
+    sel.value = appState.circleLevel;
+    sel.addEventListener('change', () => setState({ circleLevel: sel.value }));
+    wrap.append(span, sel);
+    row(wrap);
+    buttonGrid([
+      cmdButton('Make circle', 'Turn each selected shape into the circle that best fits its outline, whatever its shape', makeCircleSelected),
+      cmdButton('Round near-circles', 'Make every outline and hole in the selection that is nearly a circle perfectly round; leave the rest alone',
+        () => roundCirclesSelected(CIRCLE_LEVELS[appState.circleLevel].tol)),
+    ]);
+  }
+
+  // One outline around everything selected, for a backing or a cut-out shape.
+  function renderSilhouette() {
+    section('Silhouette');
+    const o = appState.silhouette;
+    const put = (patch) => setState({ silhouette: { ...appState.silhouette, ...patch } });
+    row(
+      numField('Border', o.border, (v) => put({ border: v }), { min: -50, max: 100, title: 'How far the outline reaches past the shapes (0 = exactly their edge)' }),
+      numField('Join gaps', o.joinGaps, (v) => put({ joinGaps: v }), { min: 0, max: 100, title: 'Separate parts closer than about this join into one piece (bigger values also round off deep notches)' }),
+    );
+    row(numField('Thickness', o.thickness, (v) => put({ thickness: v }), { min: 0.05, max: 500, title: 'Height of the silhouette in 3D' }));
+    body.appendChild(checkbox('Keep holes that go all the way through', o.keepHoles, (v) => put({ keepHoles: v }),
+      'Off fills in every hole (like a solid backing); on keeps openings such as the middle of a ring'));
+    body.appendChild(checkbox('Put it under the selection as a backing', o.lift, (v) => put({ lift: v }),
+      'The selected shapes are lifted to sit on top of it. Off places it at the same height, just below in the stack.'));
+    buttonGrid([cmdButton('Make silhouette', 'One outline around everything selected, in the current filament color', () => silhouetteSelected(appState.silhouette))], 1);
+  }
+
+  function renderAlign(shapes) {
+    const units = new Set(shapes.map((s) => topGroupId(s) || s.id)).size;
     section(units === 1 ? 'Align to build plate' : 'Align');
     const a = (label, edge, title) => cmdButton(label, title, () => alignSelected(edge));
     buttonGrid([

@@ -112,7 +112,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     tools.dblclick({ e, screen: s, world: view.toWorld(s) });
   });
 
-  canvas.addEventListener('pointerleave', () => onCursor?.(null));
+  canvas.addEventListener('pointerleave', () => { onCursor?.(null); tools.leave?.(); });
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -120,7 +120,11 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     zoomAt(sx, sy, Math.exp(-e.deltaY * 0.0015));
   }, { passive: false });
 
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const s = local(e);
+    tools.contextmenu?.({ e, screen: s, world: view.toWorld(s) });
+  });
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && appState.mode === 'design2d' && !isTyping(e)) {

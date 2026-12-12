@@ -175,7 +175,6 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .obj-row.hidden-shape .obj-name { opacity: 0.45; }
 .obj-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename-input { flex: 1; min-width: 0; }
-.obj-row.indented { padding-left: 24px; }
 .group-row .obj-name { font-weight: 600; }
 .group-icon { width: 12px; color: var(--text-dim); font-size: 11px; text-align: center; }
 .color-dot { width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid rgba(255, 255, 255, 0.2); }
@@ -278,3 +277,43 @@ input:disabled { opacity: 0.55; }
 }
 .engine-chip[data-state="ready"] { color: var(--ok); border-color: rgba(76, 195, 138, 0.4); }
 .engine-chip[data-state="error"] { color: var(--err); border-color: rgba(239, 91, 91, 0.5); }
+
+/* ---------- Import dialogs ---------- */
+.import-dialog { width: min(420px, 92vw); }
+.import-dialog.wide { width: min(900px, 96vw); }
+.import-dialog h4 { margin: 12px 0 6px; font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.import-dialog .imp-field { display: grid; grid-template-columns: 9.5em 1fr 2.5em; align-items: center; gap: 6px; margin-bottom: 6px; }
+.import-dialog .imp-field input, .import-dialog .imp-field select { width: 100%; min-width: 0; }
+.import-dialog .imp-field em { font-style: normal; color: var(--text-dim); font-size: 11px; }
+.import-dialog .imp-check { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--text); }
+.import-dialog .imp-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; }
+.import-dialog .imp-preview { width: 100%; aspect-ratio: 1; background: repeating-conic-gradient(#2a2e35 0 25%, #23272d 0 50%) 0 0 / 20px 20px; border: 1px solid var(--line); border-radius: 6px; display: block; margin-bottom: 8px; }
+.import-dialog .imp-palette { display: flex; flex-wrap: wrap; gap: 4px; }
+.import-dialog .imp-swatch { width: 20px; height: 20px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.25); }
+.import-dialog .imp-right { max-height: 70vh; overflow: auto; padding-right: 4px; }
+.import-dialog .imp-status { min-height: 2.6em; }
+.import-dialog .imp-note:empty { display: none; }
+@media (max-width: 760px) { .import-dialog .imp-grid { grid-template-columns: 1fr; } }
+body.drop-hot::after {
+  content: 'Drop to import'; position: fixed; inset: 12px; display: grid; place-items: center; z-index: 50;
+  border: 3px dashed var(--accent, #f57c1f); border-radius: 12px; background: rgba(0, 0, 0, 0.45);
+  color: #fff; font-size: 22px; pointer-events: none;
+}
+.import-dialog [hidden] { display: none !important; }
+
+/* ---------- right-click menu ---------- */
+.context-menu {
+  position: fixed; z-index: 1000; min-width: 230px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.cm-heading { padding: 4px 8px 2px; font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.cm-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px;
+  background: none; border: 0; border-radius: 4px; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.cm-item:hover:not(:disabled), .cm-item:focus-visible { background: var(--panel-2); outline: none; }
+.cm-item:disabled { color: var(--text-dim); opacity: 0.55; cursor: default; }
+.cm-key { width: 14px; font-weight: 700; color: var(--accent); text-align: center; }
+.cm-item:disabled .cm-key { color: inherit; }
+.cm-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
