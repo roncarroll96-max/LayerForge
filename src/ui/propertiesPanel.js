@@ -6,6 +6,11 @@ import {
 } from '../core/document.js';
 import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
+import {
+  unionSelected, differenceSelected, intersectionSelected, combineSelected, breakApartSelected,
+  canBreakApart, offsetSelected, alignSelected, distributeSelected,
+} from '../core/shapeCommands.js';
+import { setStatus } from './shell.js';
 import { normalizeAngle } from '../view2d/tools2d.js';
 
 const fmt = (n) => (Math.round(n * 100) / 100).toString();
@@ -153,16 +158,98 @@ export function initPropertiesPanel(body, title) {
         numField('Points', s.params.points, (v) => updateShapes([s.id], (sh) => { sh.params.points = Math.round(v); }), { unit: '', min: 3, max: 64, step: 1 }),
         numField('Inner', s.params.innerRatio * 100, (v) => updateShapes([s.id], (sh) => { sh.params.innerRatio = v / 100; }), { unit: '%', min: 5, max: 95, step: 5, title: 'Inner points as a percentage of the outer size' }),
       );
+    } else if (s.type === 'region') {
+      const pieces = s.params.pieces.length;
+      const holes = s.params.pieces.reduce((n, pc) => n + pc.holes.length, 0);
+      const info = document.createElement('p');
+      info.className = 'hint small';
+      info.textContent = `${pieces} piece${pieces > 1 ? 's' : ''}${holes ? `, ${holes} hole${holes > 1 ? 's' : ''}` : ''}`;
+      section('Shape');
+      body.appendChild(info);
     } else if (s.type === 'path' && !isClosed(s)) {
       section('Line');
       row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
     }
 
+    renderShapeTools([s]);
     renderHeight([s]);
 
     section('Filament');
     colorRow(s.colorId);
     row(checkbox('Visible', s.visible, (v) => updateShapes([s.id], (sh) => { sh.visible = v; })));
+  }
+
+  // ---------- shape tools: booleans, offset, align ----------
+  function cmdButton(label, title, run, cls = '') {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mini-btn ${cls}`.trim();
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener('click', () => { const msg = run(); if (msg) setStatus(msg); });
+    return b;
+  }
+
+  function buttonGrid(buttons, cols = 2) {
+    const g = document.createElement('div');
+    g.className = 'btn-grid';
+    g.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    g.append(...buttons);
+    body.appendChild(g);
+  }
+
+  function renderShapeTools(shapes) {
+    if (shapes.length >= 2 || canBreakApart(shapes)) {
+      section('Combine shapes');
+      const btns = [];
+      if (shapes.length >= 2) {
+        btns.push(
+          cmdButton('Union', 'Merge into one outline. Color and height come from the lowest shape in the stack.', unionSelected),
+          cmdButton('Difference', 'Cut the upper shapes out of the lowest one', differenceSelected),
+          cmdButton('Intersection', 'Keep only the area all shapes share', intersectionSelected),
+          cmdButton('Combine', 'Make one shape that keeps each outline (Ctrl+K). Break apart separates them again.', combineSelected),
+        );
+      }
+      if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Make each separate piece its own shape (Ctrl+Shift+K)', breakApartSelected));
+      buttonGrid(btns);
+    }
+
+    section('Offset');
+    const o = appState.offset;
+    const corners = document.createElement('label');
+    corners.className = 'field';
+    corners.title = 'Corner style where the outline grows';
+    const cSpan = document.createElement('span');
+    cSpan.textContent = 'Corners';
+    const cSel = document.createElement('select');
+    cSel.className = 'palette-select';
+    cSel.add(new Option('Round', 'round'));
+    cSel.add(new Option('Sharp', 'sharp'));
+    cSel.value = o.corners;
+    cSel.addEventListener('change', () => setState({ offset: { ...appState.offset, corners: cSel.value } }));
+    corners.append(cSpan, cSel);
+    row(numField('Distance', o.distance, (v) => setState({ offset: { ...appState.offset, distance: v } }), {
+      min: -100, max: 100, title: 'Positive grows the outline, negative shrinks it',
+    }), corners);
+    const run = (mode) => () => offsetSelected(appState.offset.distance, appState.offset.corners, mode);
+    buttonGrid([
+      cmdButton('Offset copy', 'Make a new grown or shrunk shape just below this one, for a border or backplate', run('copy')),
+      cmdButton('Offset shape', 'Grow or shrink this shape itself', run('replace')),
+    ]);
+
+    const units = new Set(shapes.map((s) => s.groupId || s.id)).size;
+    section(units === 1 ? 'Align to build plate' : 'Align');
+    const a = (label, edge, title) => cmdButton(label, title, () => alignSelected(edge));
+    buttonGrid([
+      a('Left', 'left', 'Line up left edges'), a('Center', 'hcenter', 'Line up centers left to right'), a('Right', 'right', 'Line up right edges'),
+      a('Top', 'top', 'Line up top edges'), a('Middle', 'vcenter', 'Line up centers top to bottom'), a('Bottom', 'bottom', 'Line up bottom edges'),
+    ], 3);
+    if (units >= 3) {
+      buttonGrid([
+        cmdButton('Space across', 'Equal gaps left to right; the outer two stay put', () => distributeSelected('x')),
+        cmdButton('Space up/down', 'Equal gaps top to bottom; the outer two stay put', () => distributeSelected('y')),
+      ]);
+    }
   }
 
   // Height in 3D: what the shape sits on, its base height and its thickness.
@@ -243,6 +330,7 @@ export function initPropertiesPanel(body, title) {
     );
     row(checkbox('Lock proportions', lock, (v) => setState({ lockProportions: v })));
 
+    renderShapeTools(shapes);
     renderHeight(shapes);
 
     section('Filament');

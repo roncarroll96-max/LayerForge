@@ -5,7 +5,7 @@ import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
-import { localOutline, worldOutline, isClosed, bboxOfPoints } from '../core/geometry.js';
+import { localOutline, localPieces, worldOutline, isClosed, bboxOfPoints } from '../core/geometry.js';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
 const EPS = 1e-4;
@@ -65,6 +65,15 @@ function shapeDrawing(s) {
     if (Math.abs(w - h) < 1e-6) d = drawCircle(w / 2);
     else if (w > h) d = drawEllipse(w / 2, h / 2);
     else d = drawEllipse(h / 2, w / 2).rotate(90, [0, 0]);
+  } else if (s.type === 'region') {
+    // Each piece: outer outline minus its holes; pieces are then merged.
+    for (const pc of localPieces(s)) {
+      if (crossesItself(pc.outer)) throw new Error('an outline crosses itself');
+      let piece = polyDrawing(pc.outer);
+      for (const hole of pc.holes) piece = piece.cut(polyDrawing(hole));
+      d = d ? d.fuse(piece) : piece;
+    }
+    if (!d) throw new Error('it has no outline');
   } else if (isClosed(s)) {
     const pts = localOutline(s);
     if (crossesItself(pts)) throw new Error('its outline crosses itself; move a point so the edges no longer cross');

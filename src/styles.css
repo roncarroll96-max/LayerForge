@@ -202,6 +202,8 @@ input:focus, .palette-select:focus { outline: 1px solid var(--accent); border-co
 .name-input { font-weight: 600; }
 .field.wide { grid-template-columns: auto 1fr; }
 .field.wide .palette-select { width: 100%; font-size: 13px; }
+.btn-grid { display: grid; gap: 4px; margin-bottom: 6px; }
+.btn-grid .mini-btn { width: 100%; padding-left: 4px; padding-right: 4px; }
 .hint.small { font-size: 12px; margin: 0 0 6px; }
 input:disabled { opacity: 0.55; }
 .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }

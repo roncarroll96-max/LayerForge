@@ -24,8 +24,37 @@ export function localOutline(shape) {
     case 'polygon': return fitToBox(regularPolygon(p.sides), w, h);
     case 'star': return fitToBox(starPoints(p.points, p.innerRatio), w, h);
     case 'path': return p.pts.map(([u, v]) => [u * w, v * h]);
+    case 'region': return localRings(shape).flat();
     default: return [];
   }
+}
+
+// A 'region' (result of booleans/offset) is made of pieces, each an outer ring plus holes,
+// stored normalised to [-0.5, 0.5] like path points.
+export function localPieces(shape) {
+  const { width: w, height: h } = shape;
+  const scale = (ring) => ring.map(([u, v]) => [u * w, v * h]);
+  if (shape.type === 'region') {
+    return (shape.params.pieces || []).map((pc) => ({ outer: scale(pc.outer), holes: (pc.holes || []).map(scale) }));
+  }
+  return [{ outer: localOutline(shape), holes: [] }];
+}
+
+export function localRings(shape) {
+  return localPieces(shape).flatMap((pc) => [pc.outer, ...pc.holes]);
+}
+
+// Closed rings in world coordinates (for open lines: the centre line, one ring).
+export function worldRings(shape) {
+  if (shape.type !== 'region') return [worldOutline(shape)];
+  return localRings(shape).map((ring) => ring.map((p) => toWorld(shape, p)));
+}
+
+export function worldPieces(shape) {
+  return localPieces(shape).map((pc) => ({
+    outer: pc.outer.map((p) => toWorld(shape, p)),
+    holes: pc.holes.map((r) => r.map((p) => toWorld(shape, p))),
+  }));
 }
 
 export function toWorld(shape, [lx, ly]) {
@@ -66,6 +95,13 @@ export function shapesBBox(shapes) {
 export function hitTest(shape, pt, tolMm) {
   const pts = worldOutline(shape);
   if (pts.length < 2) return false;
+  if (shape.type === 'region') {
+    for (const pc of worldPieces(shape)) {
+      if (pointInPolygon(pt, pc.outer) && !pc.holes.some((hole) => pointInPolygon(pt, hole))) return true;
+      if ([pc.outer, ...pc.holes].some((r) => distanceToPolyline(pt, r, true) <= tolMm)) return true;
+    }
+    return false;
+  }
   if (isClosed(shape)) {
     if (pointInPolygon(pt, pts)) return true;
     return distanceToPolyline(pt, pts, true) <= tolMm;
@@ -80,6 +116,18 @@ export function pathFromWorldPoints(worldPts, closed, strokeWidth) {
   const x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2;
   const pts = worldPts.map(([px, py]) => [width ? (px - x) / width : 0, height ? (py - y) / height : 0]);
   return { x, y, width, height, rotation: 0, params: { pts, closed, strokeWidth } };
+}
+
+// Build region params from world-space pieces: { x, y, width, height, rotation: 0, params.pieces }.
+export function regionFromWorldPieces(pieces) {
+  const b = bboxOfPoints(pieces.flatMap((pc) => [pc.outer, ...pc.holes].flat()));
+  const width = Math.max(b.maxX - b.minX, 1e-6), height = Math.max(b.maxY - b.minY, 1e-6);
+  const x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2;
+  const norm = (ring) => ring.map(([px, py]) => [(px - x) / width, (py - y) / height]);
+  return {
+    x, y, width, height, rotation: 0,
+    params: { pieces: pieces.map((pc) => ({ outer: norm(pc.outer), holes: pc.holes.map(norm) })) },
+  };
 }
 
 // ---------- helpers ----------

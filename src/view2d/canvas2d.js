@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe } from '../core/appState.js';
-import { worldOutline, isClosed } from '../core/geometry.js';
+import { worldRings, worldPieces, isClosed } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { createTools } from './tools2d.js';
 import { createLogger } from '../core/log.js';
@@ -192,11 +192,14 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.lineWidth = 1;
   }
 
+  // One sub-path per ring; regions fill with the even-odd rule so holes stay open.
   function tracePath(shape) {
-    const pts = worldOutline(shape).map(view.toScreen);
+    const closed = isClosed(shape);
     ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    if (isClosed(shape)) ctx.closePath();
+    for (const ring of worldRings(shape)) {
+      ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (closed) ctx.closePath();
+    }
   }
 
   function drawShapes() {
@@ -204,8 +207,24 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     for (const shape of appState.doc.shapes) {
       if (!shape.visible) continue;
       const hex = colorHex(shape.colorId);
+      if (shape.type === 'region') {
+        // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
+        ctx.fillStyle = hex;
+        for (const pc of worldPieces(shape)) {
+          ctx.beginPath();
+          for (const ring of [pc.outer, ...pc.holes]) {
+            ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+            ctx.closePath();
+          }
+          ctx.fill('evenodd');
+        }
+      }
       tracePath(shape);
-      if (isClosed(shape)) {
+      if (shape.type === 'region') {
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else if (isClosed(shape)) {
         ctx.fillStyle = hex;
         ctx.fill();
         ctx.strokeStyle = 'rgba(0,0,0,0.45)';

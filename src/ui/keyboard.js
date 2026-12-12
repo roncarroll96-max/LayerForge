@@ -4,6 +4,8 @@ import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
   undo, redo, groupSelected, ungroupSelected,
 } from '../core/document.js';
+import { combineSelected, breakApartSelected } from '../core/shapeCommands.js';
+import { setStatus } from './shell.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
 import { isTyping } from '../view2d/canvas2d.js';
 
@@ -26,6 +28,7 @@ export function initKeyboard({ fileCommands, view2d }) {
 
     if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }
     if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? ungroupSelected() : groupSelected(); return; }
     if (ctrl) return;
 

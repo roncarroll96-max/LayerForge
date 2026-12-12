@@ -6,7 +6,10 @@ import { DEFAULT_BASE_THICKNESS } from '../core/document.js';
 
 export const FORMAT = 'layerforge-project';
 export const FORMAT_VERSION = 2;
-const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path']);
+const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region']);
+const isRing = (r) => Array.isArray(r) && r.length >= 3 && r.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+const validRegion = (p) => Array.isArray(p?.pieces) && p.pieces.length > 0
+  && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
 export function serializeProject(doc) {
@@ -40,7 +43,8 @@ export function parseProject(text, fileName = 'Untitled') {
   const shapes = [];
   const skipped = [];
   for (const s of data.shapes) {
-    if (!s || !SHAPE_TYPES.has(s.type) || ![s.x, s.y, s.width, s.height].every(Number.isFinite)) {
+    if (!s || !SHAPE_TYPES.has(s.type) || ![s.x, s.y, s.width, s.height].every(Number.isFinite)
+      || (s.type === 'region' && !validRegion(s.params))) {
       skipped.push(s?.name || '(unnamed)');
       continue;
     }

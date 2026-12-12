@@ -13,6 +13,12 @@ export const TYPE_LABELS = {
   star: 'Star',
   path: 'Path',
   line: 'Line',
+  region: 'Shape',
+  union: 'Union',
+  difference: 'Difference',
+  intersection: 'Intersection',
+  combined: 'Combined',
+  offset: 'Offset',
 };
 
 // Default thicknesses: a shape on the plate is a base layer, a shape on another shape is a color layer.
@@ -20,7 +26,7 @@ export const DEFAULT_BASE_THICKNESS = 2;
 export const DEFAULT_LAYER_THICKNESS = 1;
 
 let idSeq = 0;
-const newId = (prefix = 's') => `${prefix}${Date.now().toString(36)}${(idSeq++).toString(36)}`;
+export const newId = (prefix = 's') => `${prefix}${Date.now().toString(36)}${(idSeq++).toString(36)}`;
 
 // ---------- undo / redo ----------
 const HISTORY_LIMIT = 100;
@@ -224,7 +230,7 @@ function pruneGroups(doc) {
 }
 
 // ---------- shape edits ----------
-function nextName(kind) {
+export function nextName(kind) {
   const base = TYPE_LABELS[kind] || 'Shape';
   const used = new Set(appState.doc.shapes.map((s) => s.name));
   let n = 1;
@@ -254,6 +260,40 @@ export function addShape(props) {
   setSelection([shape.id]);
   log.info(`added ${shape.name}${under ? ` on ${under.name}` : ''}`);
   return shape;
+}
+
+// Replace `consumedIds` with `newShapes` (complete shape objects) at the stack position of
+// the lowest consumed shape, in one undo step. Shapes that sat on a consumed shape now sit on
+// the first new shape; a new shape that would sit on a consumed shape keeps its height instead.
+export function replaceShapes(consumedIds, newShapes) {
+  const consumed = new Set(consumedIds);
+  const heights = resolveHeights();
+  changeDoc((doc) => {
+    const index = doc.shapes.findIndex((s) => consumed.has(s.id));
+    for (const ns of newShapes) {
+      if (ns.restsOn && consumed.has(ns.restsOn)) {
+        ns.z = heights.get(ns.restsOn) + (doc.shapes.find((s) => s.id === ns.restsOn).thickness ?? DEFAULT_BASE_THICKNESS);
+        ns.restsOn = null;
+      }
+    }
+    for (const s of doc.shapes) {
+      if (!consumed.has(s.id) && consumed.has(s.restsOn)) s.restsOn = newShapes[0]?.id ?? null;
+    }
+    const kept = doc.shapes.filter((s) => !consumed.has(s.id));
+    const at = index < 0 ? kept.length : doc.shapes.slice(0, index).filter((s) => !consumed.has(s.id)).length;
+    kept.splice(at, 0, ...newShapes);
+    doc.shapes = kept;
+    pruneGroups(doc);
+  });
+  setSelection(newShapes.map((s) => s.id));
+}
+
+// Insert complete shape objects directly below `belowId` in the stack (one undo step).
+export function insertShapesBelow(belowId, newShapes) {
+  changeDoc((doc) => {
+    const i = doc.shapes.findIndex((s) => s.id === belowId);
+    doc.shapes.splice(i < 0 ? 0 : i, 0, ...newShapes);
+  });
 }
 
 export function updateShapes(ids, fn, options) {

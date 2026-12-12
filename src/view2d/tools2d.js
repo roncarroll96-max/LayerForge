@@ -7,7 +7,7 @@ import {
   addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
   withGroups, beginGesture, endGesture,
 } from '../core/document.js';
-import { worldOutline, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, isClosed, DEG } from '../core/geometry.js';
+import { worldOutline, worldRings, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, isClosed, DEG } from '../core/geometry.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('tools2d');
@@ -428,7 +428,7 @@ export function createTools(view) {
 
     if (t === 'select' && hoverId && !appState.selection.includes(hoverId)) {
       const s = getShape(hoverId);
-      if (s) { ctx.strokeStyle = 'rgba(255,255,255,0.55)'; strokeWorld(ctx, worldOutline(s), isClosed(s)); }
+      if (s) { ctx.strokeStyle = 'rgba(255,255,255,0.55)'; for (const r of worldRings(s)) strokeWorld(ctx, r, isClosed(s)); }
     }
 
     if (t === 'select') {
