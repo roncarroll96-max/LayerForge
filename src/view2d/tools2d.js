@@ -14,6 +14,7 @@ import { flattenNodes } from '../core/pathNodes.js';
 import { createNodeTool } from './nodeTool.js';
 import { setStatus } from '../ui/shell.js';
 import { canConvertToPath, convertToPath } from '../core/nodeCommands.js';
+import { showObjectMenu } from '../ui/objectMenu.js';
 import { createText, focusTextEditor } from '../text/textCommands.js';
 import { createLogger } from '../core/log.js';
 
@@ -35,7 +36,7 @@ const DRAG_START_PX = 3;
 const DEFAULT_SIZE = 20; // mm, used when you click without dragging
 
 export const TOOL_INFO = {
-  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; pick one in the Objects list) · drag to move · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
   node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
@@ -154,13 +155,15 @@ export function createTools(view) {
     const shape = shapeAt(world);
     const additive = e.shiftKey || e.ctrlKey;
     if (shape) {
-      // Clicking a grouped shape on the canvas selects its whole group.
+      // Clicking a grouped shape on the canvas selects its whole group; clicking it again (without
+      // dragging) selects just that shape, so the next drag moves only it.
       const unit = withGroups([shape.id]);
       if (additive) { toggleInSelection(unit); return; }
-      if (!appState.selection.includes(shape.id)) setSelection(unit);
+      const wasSelected = appState.selection.includes(shape.id);
+      if (!wasSelected) setSelection(unit);
       beginGesture();
       drag = {
-        kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: shape.id,
+        kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: shape.id, wasSelected,
         orig: new Map(selectedShapes().map((s) => [s.id, { x: s.x, y: s.y }])),
       };
       return;
@@ -226,7 +229,13 @@ export function createTools(view) {
     // A plain click (no drag) on a shape inside a multi-selection selects just that shape.
     if (drag?.kind === 'move' && !drag.started) {
       const unit = withGroups([drag.clickedId]);
-      if (appState.selection.length > unit.length) setSelection(unit);
+      const sel = appState.selection;
+      const isUnit = sel.length === unit.length && unit.every((id) => sel.includes(id));
+      if (sel.length > unit.length) setSelection(unit);
+      else if (isUnit && unit.length > 1 && drag.wasSelected) {
+        setSelection([drag.clickedId]);
+        setStatus(`Selected just ${getShape(drag.clickedId).name} (out of its group): drag to move it on its own`);
+      }
     }
     endGesture();
     if (drag?.kind === 'marquee') {
@@ -498,9 +507,17 @@ export function createTools(view) {
     if (appState.tool === 'pen' && draw) finishPen(draw.nodes.length >= 3);
   }
 
-  // Right-click: only the node tool has a menu so far.
+  // Right-click: the node tool's menu on a node or outline; otherwise the menu for the shape(s).
+  // A shape that isn't selected yet is selected first (with its group, as a left click would;
+  // in the node tool just that shape).
   function contextmenu(ev) {
-    return appState.tool === 'node' ? nodeTool.contextmenu(ev) : false;
+    if (appState.tool === 'node' && nodeTool.contextmenu(ev)) return true;
+    if (appState.tool !== 'node' && appState.tool !== 'select') return false;
+    const shape = shapeAt(ev.world);
+    if (shape && !appState.selection.includes(shape.id)) {
+      setSelection(appState.tool === 'node' ? [shape.id] : withGroups([shape.id]));
+    }
+    return showObjectMenu(ev.e.clientX, ev.e.clientY);
   }
 
   function leave() { nodeTool.leave(); }

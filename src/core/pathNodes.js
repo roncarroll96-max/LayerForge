@@ -355,20 +355,39 @@ function fitCubic(P, first, last, t1, t2, tol, out, depth) {
   let u = chordParams(P, first, last);
   let bez = generate(P, first, last, u, t1, t2);
   let [err, split] = maxError(P, first, last, bez, u);
-  if (err < tol) { out.push(bez); return; }
+  // A curve is kept only if it passes near every point AND never strays from the outline between
+  // them (sparse outlines let a curve through every point yet bulge far out in the gaps).
+  const follows = () => err < tol && curveError(P, first, last, bez) < tol;
+  if (follows()) { out.push(bez); return; }
   if (err < tol * 4) {
     for (let it = 0; it < 6; it++) {
       u = reparam(P, first, last, u, bez);
       bez = generate(P, first, last, u, t1, t2);
       [err, split] = maxError(P, first, last, bez, u);
-      if (err < tol) { out.push(bez); return; }
+      if (follows()) { out.push(bez); return; }
     }
   }
-  if (depth > 30 || last - first < 3) { out.push(bez); return; }
+  if (depth > 30 || last - first < 3) {
+    // No curve fits this short stretch: keep the original straight edges exactly.
+    for (let k = first; k < last; k++) out.push({ p0: P[k], c1: null, c2: null, p3: P[k + 1] });
+    return;
+  }
   split = Math.max(first + 1, Math.min(last - 1, split));
   const tc = norm2(sub2(P[split - 1], P[split + 1]));
   fitCubic(P, first, split, t1, tc, tol, out, depth + 1);
   fitCubic(P, split, last, [-tc[0], -tc[1]], t2, tol, out, depth + 1);
+}
+
+// Furthest the curve gets from the outline it replaces, sampled along the curve.
+function curveError(P, first, last, bez) {
+  let max = 0;
+  for (let j = 1; j < 24; j++) {
+    const q = bez3(bez, j / 24);
+    let d = Infinity;
+    for (let k = first; k < last && d > 0; k++) d = Math.min(d, distToChord(q, P[k], P[k + 1]));
+    if (d > max) max = d;
+  }
+  return max;
 }
 
 function distToChord(p, a, b) {

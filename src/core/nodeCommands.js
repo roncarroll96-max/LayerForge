@@ -1,11 +1,11 @@
 // Node editing commands for the selected path, plus Convert to path and Join lines.
 // The node tool keeps the selected node indices in appState.nodeSelection.
 import { appState, setState } from './appState.js';
-import { selectedShapes, updateShapes, replaceShapes, newId, nextName } from './document.js';
+import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGesture, endGesture } from './document.js';
 import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
 import {
   localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, closeNodes, shapeToLocalNodes,
-  contourCount, fitClosedRing,
+  contourCount, fitClosedRing, localContours, flattenNodes,
 } from './pathNodes.js';
 import { runNodeAction } from './nodeEdits.js';
 
@@ -160,6 +160,47 @@ export function convertSelectedToPath() {
   if (!shapes.length) return 'Select a rectangle, ellipse, polygon, star or filled shape';
   convertToPath(shapes);
   return `Converted ${shapes.length} shape(s) to paths: use the node tool (A) to edit them`;
+}
+
+// Simplify: redraw filled shapes with fewer nodes, staying within `tol` mm of their current
+// outline. Shapes that aren't paths yet are converted first. Open lines are left alone.
+export const SIMPLIFY_LEVELS = [
+  { id: 'little', label: 'a little', tol: 0.1 },
+  { id: 'more', label: 'more', tol: 0.25 },
+  { id: 'lot', label: 'a lot', tol: 0.5 },
+];
+
+export const canSimplify = (s) => (s.type === 'path' ? !!s.params.closed : canConvertToPath(s));
+
+
+export function simplifyShapes(shapes, tol) {
+  shapes = shapes.filter(canSimplify);
+  if (!shapes.length) return null;
+  let before = 0, after = 0;
+  beginGesture(); // conversion + simplify = one undo step
+  try {
+    for (const orig of shapes) {
+      if (orig.type !== 'path') convertToPath([orig]);
+      const s = appState.doc.shapes.find((x) => x.id === orig.id);
+      const old = localContours(s);
+      before += old.reduce((n, c) => n + c.length, 0);
+      const contours = old.map((nodes) => {
+        const fit = fitClosedRing(flattenNodes(nodes, true), tol);
+        return fit.length >= 3 && fit.length < nodes.length ? fit : nodes;
+      });
+      after += contours.reduce((n, c) => n + c.length, 0);
+      const patch = pathPatchFromLocalNodes(s, contours[0], 0, contours);
+      updateShapes([s.id], (sh) => {
+        sh.x = patch.x; sh.y = patch.y; sh.width = patch.width; sh.height = patch.height;
+        sh.params.nodes = patch.nodes;
+        if (patch.more.length) sh.params.more = patch.more; else delete sh.params.more;
+      });
+    }
+  } finally {
+    endGesture();
+  }
+  setState({ nodeSelection: [] });
+  return { count: shapes.length, before, after };
 }
 
 // Removes the outline being edited (a piece or a hole) from a path with several outlines.

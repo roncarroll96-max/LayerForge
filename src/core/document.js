@@ -61,12 +61,14 @@ function restore(snap) {
   appState.doc.groups = data.groups || {};
   appState.doc.dirty = true;
   const ids = new Set(data.shapes.map((s) => s.id));
-  setState({
-    plate: data.plate,
+  const patch = {
     selection: appState.selection.filter((id) => ids.has(id)),
     docVersion: appState.docVersion + 1,
     historyVersion: appState.historyVersion + 1,
-  });
+  };
+  // Only a real plate change re-fits the view; otherwise undo keeps the zoom you're working at.
+  if (JSON.stringify(data.plate) !== JSON.stringify(appState.plate)) patch.plate = data.plate;
+  setState(patch);
 }
 
 export function undo() {

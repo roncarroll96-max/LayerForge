@@ -1,0 +1,74 @@
+// Right-click menu for the selected shapes, shared by the 2D view and the Objects list.
+// Every item acts on the current selection (the caller selects what was clicked first).
+import { setState } from '../core/appState.js';
+import {
+  selectedShapes, setSelection, withGroups, duplicateSelected, deleteSelected, reorderSelected,
+  groupSelected, ungroupSelected, updateShapes,
+} from '../core/document.js';
+import {
+  canConvertToPath, convertToPath, convertSelectedToPath, canSimplify, simplifyShapes, SIMPLIFY_LEVELS,
+} from '../core/nodeCommands.js';
+import { showContextMenu } from './contextMenu.js';
+import { setStatus } from './shell.js';
+
+// options.onRename: shown as "Rename" (the Objects list renames in place); options.heading
+// replaces the menu title (a group's name).
+export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
+  const shapes = selectedShapes();
+  if (!shapes.length) return false;
+  const one = shapes.length === 1 ? shapes[0] : null;
+  const editable = one && (one.type === 'path' || canConvertToPath(one));
+  const simplifiable = shapes.filter(canSimplify);
+  const convertible = shapes.filter((s) => s.type !== 'path' && canConvertToPath(s));
+  const grouped = shapes.some((s) => s.groupId);
+  const groupOfOne = one?.groupId ? withGroups([one.id]) : null;
+
+  const items = [{ heading: heading || (one ? one.name : `${shapes.length} shapes`) }];
+  items.push({
+    key: 'A', label: 'Edit nodes', disabled: !editable,
+    title: 'Open this shape in the node tool (shapes that aren\'t paths yet become paths first)',
+    run: () => {
+      if (one.type !== 'path') {
+        const count = convertToPath([one]);
+        setStatus(`${one.name} is now an editable path with ${count} nodes (Ctrl+Z to undo)`);
+      }
+      setState({ tool: 'node' });
+    },
+  });
+  for (const lv of SIMPLIFY_LEVELS) {
+    items.push({
+      label: `Simplify ${lv.label} (fewer nodes, within ${lv.tol} mm)`,
+      disabled: !simplifiable.length,
+      title: 'Redraw with fewer nodes, staying within this distance of the current outline. Open lines are left as they are.',
+      run: () => {
+        const r = simplifyShapes(simplifiable, lv.tol);
+        if (!r) return;
+        setStatus(r.after < r.before
+          ? `Simplified ${r.count} shape(s): ${r.before} → ${r.after} nodes (Ctrl+Z to undo)`
+          : `Already as simple as it gets at this level (${r.after} nodes): try a stronger level`);
+      },
+    });
+  }
+  items.push({
+    label: 'Convert to path', disabled: !convertible.length,
+    title: 'Turn the selected shapes into editable paths',
+    run: () => setStatus(convertSelectedToPath()),
+  });
+  items.push('sep');
+  if (groupOfOne && groupOfOne.length > 1) {
+    items.push({ label: 'Select its whole group', run: () => setSelection(groupOfOne) });
+  }
+  if (onRename && (one || heading)) items.push({ key: 'R', label: 'Rename', run: onRename });
+  items.push(
+    { key: 'D', label: 'Duplicate (Ctrl+D)', run: duplicateSelected },
+    { label: 'Delete (Delete key)', run: deleteSelected },
+    'sep',
+    { label: 'Raise (Page Up)', run: () => reorderSelected(1) },
+    { label: 'Lower (Page Down)', run: () => reorderSelected(-1) },
+    { label: 'Group (Ctrl+G)', disabled: shapes.length < 2, run: groupSelected },
+    { label: 'Ungroup (Ctrl+Shift+G)', disabled: !grouped, run: ungroupSelected },
+    { key: 'H', label: 'Hide', run: () => updateShapes(shapes.map((s) => s.id), (s) => { s.visible = false; }) },
+  );
+  showContextMenu(clientX, clientY, items);
+  return true;
+}

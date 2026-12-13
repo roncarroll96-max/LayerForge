@@ -1,5 +1,5 @@
 // Left objects list: top of the list = top of the stack. Click selects, Shift/Ctrl+click adds,
-// double-click renames, the eye shows/hides. Groups show as a header with their contents indented
+// double-click renames, right-click opens a menu, the eye shows/hides. Groups show as a header with their contents indented
 // (groups can hold groups); click a header to select that group, or a shape to select just it.
 import { appState, subscribe } from '../core/appState.js';
 import {
@@ -7,6 +7,7 @@ import {
   groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc, groupChain,
 } from '../core/document.js';
 import { colorHex } from '../core/colors.js';
+import { showObjectMenu } from './objectMenu.js';
 
 const EYE_OPEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
 const EYE_SHUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A11 11 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3 3.6M6.6 6.6C3.7 8.4 2 12 2 12s3.6 6 10 6a10 10 0 0 0 4.4-1"/></svg>';
@@ -90,6 +91,12 @@ export function initObjectsPanel(list, toolbar) {
       else setSelection([s.id]);
     });
     rowEl.addEventListener('dblclick', () => { renaming = s.id; render(); });
+    rowEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (renaming) return;
+      if (!appState.selection.includes(s.id)) setSelection([s.id]);
+      showObjectMenu(e.clientX, e.clientY, { onRename: () => { renaming = s.id; render(); } });
+    });
     return rowEl;
   }
 
@@ -116,6 +123,12 @@ export function initObjectsPanel(list, toolbar) {
       else setSelection(members);
     });
     rowEl.addEventListener('dblclick', () => { renaming = `group:${groupId}`; render(); });
+    rowEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (renaming) return;
+      if (!members.every((id) => appState.selection.includes(id))) setSelection(members);
+      showObjectMenu(e.clientX, e.clientY, { heading: `${g.name} (${members.length} shapes)`, onRename: () => { renaming = `group:${groupId}`; render(); } });
+    });
     return rowEl;
   }
 

@@ -167,6 +167,10 @@ Built in milestones, with the core loop first, so there's a usable app early.
 | Picture trace modes | Color, Black and white (threshold worked out from the picture, keep dark or light, uses the palette's darkest/lightest filament) and Grayscale | You (0.6) |
 | Perfect circles | Near-circles become true circles on picture import (default: slightly-off ones too) and optionally on SVG import; Make circle and Round near-circles in shape tools | You (0.6); tolerances assumed |
 | Node editing of imported shapes | Any filled shape (traced, imported, combined) converts to a path with one node outline per piece and hole; traced outlines are fitted with a few smooth curves (within 0.01–0.05 mm). Clicking a shape with the node tool converts it (one undo step). The node tool edits one outline at a time: the one clicked or pointed at | You (0.6); fit accuracy assumed |
+| Picking one shape in a group | On the canvas, the first click selects the whole group; a second click (without dragging) selects just the shape under the pointer, which then moves on its own | You asked; click-again gesture assumed |
+| Right-click menus | Right-clicking a shape on the canvas (select or node tool) or a row in the Objects list opens a menu: Edit nodes, Simplify (a little 0.1 mm / more 0.25 mm / a lot 0.5 mm), Convert to path, Rename (list), Duplicate, Delete, Raise, Lower, Group, Ungroup, Hide | You (0.7); simplify levels assumed |
+| Undo keeps the view | Undo and redo leave the zoom and pan as they are, unless the build plate size itself changes | You |
+| Curve fitting | A fitted curve must stay within the tolerance along its whole length, not just at the traced points; where no curve fits, the original straight edges are kept | Fix after a bug report (0.7) |
 
 ## Open questions
 - ~~**easyCAD3D `.e3d` import**~~ **Resolved in 0.6:** an `.e3d` file is a zip with each part's 2D outline,
