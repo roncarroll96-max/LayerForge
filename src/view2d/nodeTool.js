@@ -1,6 +1,7 @@
 // Node tool (A): edit the points and curve handles of the selected path.
 //   drag a node to move it (Shift+click adds to the node selection, drag on empty space box-selects)
 //   drag a handle to bend the curve (smooth nodes keep both handles in line)
+//   drag a line between two nodes to bend it: its end nodes get curve handles
 //   double-click the outline to add a node, double-click a node to switch corner / smooth
 //   Delete removes selected nodes, arrows nudge them, Ctrl+A selects all nodes
 //   hover a node or the outline and press a letter (S L C D I M B T E A), or right-click it for
@@ -22,6 +23,21 @@ import {
 
 const ACCENT = '#f08a24';
 const HIT_PX = 7;
+const DRAG_START_PX = 3;
+
+// Bends segment k (node k to node k2) so the point at t on it moves by delta (local mm). Its end
+// nodes get handles if they had none; the end nearer the grab takes more of the change, so the
+// curve feels pinned at the far end. Smooth nodes keep their other handle in line.
+function bendSegment(nodes, k, k2, t, delta) {
+  const a = nodes[k], b = nodes[k2];
+  const third = (f) => [a.p[0] + (b.p[0] - a.p[0]) * f, a.p[1] + (b.p[1] - a.p[1]) * f];
+  const c1 = a.o || third(1 / 3), c2 = b.i || third(2 / 3);
+  // w: share of the change taken by the far handle (0 near the start, 0.5 in the middle, 1 near the end).
+  const w = t <= 1 / 6 ? 0 : t <= 0.5 ? Math.pow((6 * t - 1) / 2, 3) / 2 : t <= 5 / 6 ? 1 - Math.pow((6 * (1 - t) - 1) / 2, 3) / 2 : 1;
+  const f1 = (1 - w) / (3 * t * (1 - t) * (1 - t)), f2 = w / (3 * t * t * (1 - t));
+  const out = moveHandle(nodes, k, 'o', [c1[0] + delta[0] * f1, c1[1] + delta[1] * f1]);
+  return moveHandle(out, k2, 'i', [c2[0] + delta[0] * f2, c2[1] + delta[1] * f2]);
+}
 
 export function createNodeTool(view) {
   let drag = null;
@@ -45,6 +61,7 @@ export function createNodeTool(view) {
       if (state.tool === 'node') view.setHint(hint());
     }
     if ('nodeSelection' in patch || 'docVersion' in patch) view.requestRender();
+    if ('snap' in patch && state.tool === 'node') view.setHint(hint());
   });
 
   const tol = () => HIT_PX / view.scale;
@@ -69,7 +86,8 @@ export function createNodeTool(view) {
     if (!sel) return 'Click a shape to edit its nodes';
     if (sel.type === 'path') {
       const many = contourCount(sel) > 1 ? ' · click an outline or hole to edit its nodes' : '';
-      return 'Drag nodes or handles · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many;
+      const snap = appState.snap.enabled ? ' · nodes snap to the grid: hold Alt while dragging, or press # to turn snapping off' : '';
+      return 'Drag nodes or handles · drag a line to bend it · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many + snap;
     }
     if (sel.type === 'text') return 'Text has no nodes: use Convert to shape in the panel first';
     if (sel.type === 'mesh') return 'Imported 3D models have no nodes';
@@ -116,10 +134,21 @@ export function createNodeTool(view) {
         if (e.shiftKey) { setNodeSel(sel.includes(hit.k) ? sel.filter((k) => k !== hit.k) : [...sel, hit.k]); return; }
         if (!sel.includes(hit.k)) setNodeSel([hit.k]);
         beginGesture();
-        drag = { kind: 'nodes', shape: structuredClone(shape), nodes: editNodes(shape), start: world };
+        const nodes = editNodes(shape);
+        // The grabbed node snaps to the grid; the other selected nodes keep their distance to it.
+        drag = { kind: 'nodes', shape: structuredClone(shape), nodes, start: world, grab: toWorld(shape, nodes[hit.k].p) };
         return;
       }
-      if (hit?.kind === 'segment') { if (!e.shiftKey) setNodeSel([]); return; }
+      if (hit?.kind === 'segment') {
+        const nodes = editNodes(shape);
+        const k2 = (hit.k + 1) % nodes.length;
+        if (!e.shiftKey) setNodeSel([hit.k, k2]); // shows the handles being bent
+        drag = {
+          kind: 'bend', pending: true, shape: structuredClone(shape), nodes, k: hit.k, k2,
+          t: Math.max(0.05, Math.min(0.95, hit.t)), start: world, startScreen: view.toScreen(world),
+        };
+        return;
+      }
     }
     const other = shapeAt(world);
     if (other && other.id !== shape?.id) {
@@ -157,9 +186,18 @@ export function createNodeTool(view) {
       return;
     }
     if (drag.kind === 'nodes') {
-      const dx = view.snapDelta(world[0] - drag.start[0], e), dy = view.snapDelta(world[1] - drag.start[1], e);
-      const [lx, ly] = toLocalDelta(drag.shape, dx, dy);
+      const target = view.snapPoint([drag.grab[0] + world[0] - drag.start[0], drag.grab[1] + world[1] - drag.start[1]], e);
+      const [lx, ly] = toLocalDelta(drag.shape, target[0] - drag.grab[0], target[1] - drag.grab[1]);
       applyNodes(drag.shape, moveNodes(drag.nodes, appState.nodeSelection, lx, ly));
+    } else if (drag.kind === 'bend') {
+      if (drag.pending) {
+        const [sx, sy] = view.toScreen(world);
+        if (Math.hypot(sx - drag.startScreen[0], sy - drag.startScreen[1]) < DRAG_START_PX) return;
+        drag.pending = false;
+        beginGesture();
+      }
+      const a = toLocal(drag.shape, drag.start), b = toLocal(drag.shape, world);
+      applyNodes(drag.shape, bendSegment(drag.nodes, drag.k, drag.k2, drag.t, [b[0] - a[0], b[1] - a[1]]));
     } else if (drag.kind === 'handle') {
       applyNodes(drag.shape, moveHandle(drag.nodes, drag.k, drag.which, toLocal(drag.shape, world)));
     } else if (drag.kind === 'marquee') {
@@ -188,7 +226,7 @@ export function createNodeTool(view) {
         setNodeSel([...base, ...best.hits]);
       }
     }
-    if (drag && drag.kind !== 'marquee') endGesture();
+    if (drag && drag.kind !== 'marquee' && !drag.pending) endGesture();
     drag = null;
     view.requestRender();
   }

@@ -32,7 +32,8 @@ export function initPropertiesPanel(body, title) {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
-      + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`;
+      + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
+      + `|snap${appState.snap.enabled}`;
     if (sig !== signature || !body.contains(document.activeElement)) {
       signature = sig;
       body.replaceChildren();
@@ -360,6 +361,12 @@ export function initPropertiesPanel(body, title) {
     if (s.params.closed) btns[4].disabled = n !== 1;
     if (outlines > 1) btns.push(cmdButton('Delete outline', 'Remove the whole outline being edited (a piece or a hole)', deleteActiveContour));
     buttonGrid(btns);
+    row(checkbox('Snap nodes to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }),
+      `Dragged nodes land on the ${appState.snap.step} mm grid · shortcut: # · hold Alt while dragging to ignore`));
+    const tip = document.createElement('p');
+    tip.className = 'hint small';
+    tip.textContent = 'Drag a line between two nodes to bend it into a curve.';
+    body.appendChild(tip);
   }
 
   function renderShapeTools(shapes) {

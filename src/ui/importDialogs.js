@@ -80,6 +80,83 @@ function openDialog(title, wide) {
   return { dlg, body, note, ok, result };
 }
 
+// A square preview canvas with zoom and pan: scroll zooms at the mouse, drag moves, double-click
+// or Fit shows everything. paint(g, view, zoom) draws the content fitted to the canvas; it calls
+// view() to switch to the zoomed frame (anything drawn before that, like a backdrop, fills the box).
+// Returns { bar, draw }: the zoom controls to place under the canvas, and a redraw function.
+function zoomablePreview(canvas, paint) {
+  const zv = { zoom: 1, px: 0, py: 0 }; // screen = (fit - c) * zoom + c + pan, in canvas pixels
+  const ZMIN = 1, ZMAX = 64;
+  const button = (text, title) => el('button', { type: 'button', className: 'mini-btn', textContent: text, title });
+  const zOut = button('−', 'Zoom out'), zIn = button('+', 'Zoom in'), zFit = button('Fit', 'Show everything (or double-click the preview)');
+  const label = el('span', { className: 'hint small imp-zoom-label' });
+  const bar = el('div', { className: 'imp-zoombar' }, zOut, zIn, zFit, label,
+    el('span', { className: 'hint small', textContent: 'Scroll to zoom · drag to move' }));
+
+  const toCanvas = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) * (canvas.width / r.width), (e.clientY - r.top) * (canvas.height / r.height)];
+  };
+  function zoomAt(mx, my, factor) {
+    const z = Math.max(ZMIN, Math.min(ZMAX, zv.zoom * factor));
+    const c = canvas.width / 2;
+    const bx = (mx - c - zv.px) / zv.zoom, by = (my - c - zv.py) / zv.zoom; // fitted point under the mouse
+    zv.zoom = z;
+    zv.px = mx - c - bx * z;
+    zv.py = my - c - by * z;
+    if (z === ZMIN) zv.px = zv.py = 0;
+    draw();
+  }
+  const zoomCenter = (f) => zoomAt(canvas.width / 2, canvas.height / 2, f);
+  zIn.addEventListener('click', () => zoomCenter(1.5));
+  zOut.addEventListener('click', () => zoomCenter(1 / 1.5));
+  zFit.addEventListener('click', () => { zv.zoom = 1; zv.px = zv.py = 0; draw(); });
+  canvas.addEventListener('dblclick', () => zFit.click());
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const [mx, my] = toCanvas(e);
+    zoomAt(mx, my, Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+  let panning = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* no live pointer (synthetic event) */ }
+    panning = { at: toCanvas(e), px: zv.px, py: zv.py };
+    canvas.style.cursor = 'grabbing';
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!panning) return;
+    const [mx, my] = toCanvas(e);
+    zv.px = panning.px + mx - panning.at[0];
+    zv.py = panning.py + my - panning.at[1];
+    draw();
+  });
+  const endPan = () => { panning = null; canvas.style.cursor = 'grab'; };
+  canvas.addEventListener('pointerup', endPan);
+  canvas.addEventListener('pointercancel', endPan);
+  canvas.style.cursor = 'grab';
+
+  function draw() {
+    // Match the canvas to its on-screen size so zoomed views stay sharp.
+    const side = Math.round((canvas.clientWidth || 480) * (window.devicePixelRatio || 1));
+    if (side > 0 && canvas.width !== side) {
+      const k = side / canvas.width;
+      zv.px *= k; zv.py *= k;
+      canvas.width = canvas.height = side;
+    }
+    label.textContent = `${Math.round(zv.zoom * 100)}%`;
+    zOut.disabled = zv.zoom <= ZMIN;
+    zIn.disabled = zv.zoom >= ZMAX;
+    const g = canvas.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const c = canvas.width / 2;
+    paint(g, () => g.setTransform(zv.zoom, 0, 0, zv.zoom, c + zv.px - c * zv.zoom, c + zv.py - c * zv.zoom), zv.zoom);
+  }
+  return { bar, draw };
+}
+
 // ---------- SVG ----------
 export async function svgImportDialog(text, fileName) {
   const data = readSVG(text);
@@ -88,7 +165,9 @@ export async function svgImportDialog(text, fileName) {
   const ratio = data.heightMm / data.widthMm;
   const colors = new Set(data.items.map((it) => it.hex)).size;
 
-  const { body, note, ok, result, dlg } = openDialog(`Import ${fileName}`);
+  const { body, note, ok, result, dlg } = openDialog(`Import ${fileName}`, true);
+  const canvas = el('canvas', { className: 'imp-preview', width: 480, height: 480 });
+  const preview = zoomablePreview(canvas, (g, view) => paintSVG(g, view, canvas, data.items));
   const width = numInput('Width', +(data.widthMm * k).toFixed(2), { min: 0.5, max: 2000, title: 'The height follows, keeping the drawing\'s proportions' });
   const heightOut = el('p', { className: 'hint small' });
   const thick = numInput('Thickness', DEFAULT_BASE_THICKNESS, { min: 0.05, max: 500, title: 'Height of every imported shape in 3D' });
@@ -107,10 +186,14 @@ export async function svgImportDialog(text, fileName) {
   backing.input.addEventListener('change', showRows);
   showHeight();
   showRows();
-  body.append(
+  const settings = [
     el('p', { className: 'hint small', textContent: `${data.items.length} filled area(s) in ${colors} color(s). ${data.sizeFromFile ? `Drawing size from the file: ${data.widthMm.toFixed(1)} × ${data.heightMm.toFixed(1)} mm.` : `The file has no real-world size, so 96 px = 1 inch was used (${data.widthMm.toFixed(1)} × ${data.heightMm.toFixed(1)} mm).`}${k < 1 ? ' Scaled down to fit the plate.' : ''}` }),
     width.wrap, heightOut, thick.wrap, mode.wrap, svgCircles.wrap, backing.wrap, bBorder.wrap, bGaps.wrap, bThick.wrap, bColor.wrap,
-  );
+  ];
+  body.append(el('div', { className: 'imp-grid' },
+    el('div', { className: 'imp-left' }, canvas, preview.bar),
+    el('div', { className: 'imp-right' }, ...settings)));
+  requestAnimationFrame(preview.draw); // after layout, so the canvas knows its size
   note.textContent = data.warnings.join(' ');
   ok.addEventListener('click', () => {
     const m = mode.input.value;
@@ -131,6 +214,34 @@ export async function svgImportDialog(text, fileName) {
     dlg.finish({ shapes, groups });
   });
   return result;
+}
+
+// The SVG's filled areas (in mm, Y up), fitted to the preview with Y flipped back for the screen.
+function paintSVG(g, view, canvas, items) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) for (const pc of it.pieces) for (const [x, y] of pc.outer) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (!(x1 > x0) && !(y1 > y0)) return;
+  const s = Math.min(canvas.width / Math.max(x1 - x0, 1e-6), canvas.height / Math.max(y1 - y0, 1e-6)) * 0.96;
+  const ox = (canvas.width - (x1 - x0) * s) / 2, oy = (canvas.height - (y1 - y0) * s) / 2;
+  // A light backdrop so dark drawings stay visible.
+  g.fillStyle = '#e4e6ea';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  view();
+  g.translate(ox - x0 * s, oy + y1 * s);
+  g.scale(s, -s);
+  for (const it of items) {
+    const path = new Path2D();
+    for (const pc of it.pieces) {
+      for (const ring of [pc.outer, ...pc.holes]) {
+        ring.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+        path.closePath();
+      }
+    }
+    g.fillStyle = it.hex || '#888';
+    g.fill(path, 'evenodd');
+  }
 }
 
 // ---------- PNG / JPG ----------
@@ -230,7 +341,9 @@ export async function imageImportDialog(blob, fileName) {
   const canvas = el('canvas', { className: 'imp-preview', width: 480, height: 480 });
   const viewSel = select('Show', [['traced', 'Traced shapes'], ['original', 'Original picture']], 'traced');
   const palette = el('div', { className: 'imp-palette' });
-  const left = el('div', { className: 'imp-left' }, canvas, viewSel.wrap, palette);
+  const preview = zoomablePreview(canvas, paint);
+  const draw = preview.draw;
+  const left = el('div', { className: 'imp-left' }, canvas, preview.bar, viewSel.wrap, palette);
 
   const width = numInput('Width', startWidth, { min: 1, max: 2000, step: 1, title: 'Print width; the height follows the picture' });
   const heightOut = el('p', { className: 'hint small' });
@@ -281,12 +394,13 @@ export async function imageImportDialog(blob, fileName) {
     heightOut.textContent = `Height ${((width.read(100) * H) / W).toFixed(1)} mm`;
   };
 
-  function draw() {
-    const g = canvas.getContext('2d');
-    g.clearRect(0, 0, canvas.width, canvas.height);
+  function paint(g, view, zoom) {
     const s = Math.min(canvas.width / W, canvas.height / H) * 0.96;
     const ox = (canvas.width - W * s) / 2, oy = (canvas.height - H * s) / 2;
     if (viewSel.input.value === 'original' || !traced) {
+      view();
+      // Zoomed far in, show the real pixels rather than a blur.
+      g.imageSmoothingEnabled = zoom * s < 3;
       g.drawImage(img, ox, oy, W * s, H * s);
       return;
     }
@@ -295,6 +409,7 @@ export async function imageImportDialog(blob, fileName) {
     // A light backdrop so dark (and black-and-white) results stay visible.
     g.fillStyle = '#e4e6ea';
     g.fillRect(0, 0, canvas.width, canvas.height);
+    view();
     g.save();
     g.translate((canvas.width - (ex1 - ex0) * s2) / 2 - ex0 * s2, (canvas.height - (ey1 - ey0) * s2) / 2 - ey0 * s2);
     g.scale(s2, s2);
