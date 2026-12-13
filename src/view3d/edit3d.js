@@ -25,7 +25,7 @@ const ACCENT = 0xf28c28;
 const fmt = (v) => String(Math.round(v * 100) / 100);
 
 export const TOOLS_3D = {
-  select: { key: 'Q', label: 'Select', hint: 'Click to select (Shift adds) · drag a selected object to slide it; let go over another object to rest on it · drag empty space to orbit' },
+  select: { key: 'Q', label: 'Select', hint: 'Click to select (a group comes along; click again for just that part, or Alt+click) · Shift adds · drag a selected object to slide it; let go over another object to rest on it · drag empty space to orbit' },
   move: { key: 'W', label: 'Move', hint: 'Drag an arrow to move along it, a square to slide in that plane; the blue arrow lifts above the layer · Shift snaps to 1 mm' },
   rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin; the red and green rings tilt imported models (flat shapes only spin) · Shift snaps to 15°' },
   scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
@@ -274,11 +274,18 @@ export function initEdit3d(viewport, sidePanel) {
 
   // ---------- clicking, dragging a selected object, drop on ----------
   let down = null;
+  let downWasSelected = false;
   dom.addEventListener('pointerdown', (e) => {
     if (appState.mode !== 'view3d' || e.button !== 0) return;
     if (tc.dragging || tc.axis) return; // the handles have it
     const shape = pickShape(e);
-    down = { x: e.clientX, y: e.clientY, shape, moved: false };
+    down = { x: e.clientX, y: e.clientY, shape, moved: false, wasSelected: !!shape && appState.selection.includes(shape.id) };
+    // Alt+click goes straight to the one part, out of its group, so it can be dragged on its own.
+    if (shape && e.altKey && appState.tool3d !== 'drop') {
+      if (e.shiftKey || e.ctrlKey || e.metaKey) toggleInSelection(shape.id);
+      else setSelection([shape.id]);
+      if (appState.selection.includes(shape.id) && withGroups([shape.id]).length > 1) setStatus(`Selected just ${shape.name} (out of its group)`);
+    }
     const selected = shape && appState.selection.includes(shape.id);
     if (selected && appState.tool3d !== 'drop' && !e.shiftKey) {
       // Dragging a selected object slides it across the plate (no orbiting).
@@ -326,6 +333,7 @@ export function initEdit3d(viewport, sidePanel) {
       }
     }
     if (d.moved || e.type === 'pointercancel') return; // that was an orbit
+    downWasSelected = d.wasSelected;
     clickAt(d.shape, e);
   }
   dom.addEventListener('pointerup', finishPointer);
@@ -338,9 +346,19 @@ export function initEdit3d(viewport, sidePanel) {
       return;
     }
     if (!shape) { if (!e.shiftKey) setSelection([]); return; }
+    if (e.altKey) return; // done on pointer down
     const unit = withGroups([shape.id]);
-    if (e.shiftKey || e.ctrlKey || e.metaKey) toggleInSelection(unit);
-    else setSelection(unit);
+    if (e.shiftKey || e.ctrlKey || e.metaKey) { toggleInSelection(unit); return; }
+    // First click picks the whole group; clicking a part of the group that is already selected
+    // narrows it to just that part (as in the 2D view).
+    const sel = appState.selection;
+    const isUnit = sel.length === unit.length && unit.every((id) => sel.includes(id));
+    if (isUnit && unit.length > 1 && downWasSelected) {
+      setSelection([shape.id]);
+      setStatus(`Selected just ${shape.name} (out of its group): drag or use the handles to change it on its own`);
+    } else {
+      setSelection(unit);
+    }
   }
 
   // After a slide: rest on the highest other object under the selection's footprint, if any.

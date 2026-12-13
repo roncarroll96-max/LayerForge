@@ -1,8 +1,9 @@
 // Left objects list: Layers > groups > shapes, top layer at the top (the way the print grows).
 // A layer row: collapse, show/hide, lock, solo, name, thickness. Click a layer to make it the
-// active one (new shapes go there); drag layers to reorder them, and drag shapes or groups onto a
-// layer to move them there. Shapes: click selects, Shift/Ctrl+click adds, double-click renames,
-// right-click opens a menu. A group can reach across layers; it shows under each layer it has
+// active one (new shapes go there; in the 3D view it also selects the layer's shapes); drag layers
+// to reorder them, and drag shapes or groups onto a layer to move them there. Shapes and groups:
+// click selects, Ctrl+click adds or removes one, Shift+click selects every row from the last one
+// clicked to this one, double-click renames, right-click opens a menu. A group can reach across layers; it shows under each layer it has
 // shapes on, holding only that layer's shapes.
 import { appState, subscribe } from '../core/appState.js';
 import {
@@ -66,7 +67,7 @@ export function initObjectsPanel(list, toolbar) {
 
   const eyeButton = (visible, label, onToggle) => iconButton('', visible ? EYE_OPEN : EYE_SHUT, visible ? `Hide ${label}` : `Show ${label}`, onToggle);
 
-  function nameLabel(key, text, onSave, title = 'Click to select · Shift/Ctrl+click to add · double-click to rename') {
+  function nameLabel(key, text, onSave, title = 'Click to select · Ctrl+click to add or remove · Shift+click to select everything from the last one clicked · double-click to rename') {
     if (renaming !== key) {
       const span = document.createElement('span');
       span.className = 'obj-name';
@@ -158,7 +159,14 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.addEventListener('click', () => {
       if (renaming) return;
       setActiveLayer(L.id);
-      setSelection([]);
+      anchor = null;
+      if (appState.mode === 'view3d') {
+        // In 3D, a layer click picks up everything on it, ready for the handles.
+        const msg = selectLayerShapes(L.id);
+        if (msg) setStatus(msg, true);
+      } else {
+        setSelection([]);
+      }
     });
     rowEl.addEventListener('dblclick', () => { renaming = `layer:${L.id}`; render(); });
     rowEl.addEventListener('contextmenu', (e) => {
@@ -216,11 +224,11 @@ export function initObjectsPanel(list, toolbar) {
       rowEl.append(own);
     }
     rowEl.append(eyeButton(s.visible, s.name, () => updateShapes([s.id], (sh) => { sh.visible = !sh.visible; })));
+    rowItems.push({ key: s.id, ids: [s.id] });
     rowEl.addEventListener('click', (e) => {
       if (renaming) return;
       setKeyShape(s.id);
-      if (e.shiftKey || e.ctrlKey) toggleInSelection(s.id);
-      else setSelection([s.id]);
+      pick(e, s.id, [s.id]);
     });
     rowEl.addEventListener('dblclick', () => { renaming = s.id; render(); });
     rowEl.addEventListener('contextmenu', (e) => {
@@ -261,11 +269,12 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.append(eyeButton(allVisible, g.name, () => changeDoc((doc) => {
       for (const s of doc.shapes) if (members.includes(s.id)) s.visible = !allVisible;
     })));
+    const key = `group:${groupId}:${layerId}`;
+    rowItems.push({ key, ids: members });
     rowEl.addEventListener('click', (e) => {
       if (renaming) return;
       if (members.length) setKeyShape(members[0]);
-      if (e.shiftKey || e.ctrlKey) toggleInSelection(members);
-      else setSelection(members);
+      pick(e, key, members);
     });
     rowEl.addEventListener('dblclick', () => { renaming = `group:${groupId}`; render(); });
     rowEl.addEventListener('contextmenu', (e) => {
@@ -280,7 +289,28 @@ export function initObjectsPanel(list, toolbar) {
     return rowEl;
   }
 
+  // Row clicks: plain selects, Ctrl (or Cmd) adds or removes, Shift selects the run of rows from
+  // the anchor (the last row clicked without Shift) to this one, in list order.
+  let anchor = null;
+  let rowItems = []; // the shape and group rows in list order, rebuilt by render()
+  function pick(e, key, ids) {
+    if (e.shiftKey && anchor) {
+      const a = rowItems.findIndex((r) => r.key === anchor);
+      const b = rowItems.findIndex((r) => r.key === key);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        const run = rowItems.slice(lo, hi + 1).flatMap((r) => r.ids);
+        setSelection(e.ctrlKey || e.metaKey ? [...appState.selection, ...run] : run);
+        return;
+      }
+    }
+    anchor = key;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) toggleInSelection(ids);
+    else setSelection(ids);
+  }
+
   function render() {
+    rowItems = [];
     const sel = new Set(appState.selection);
     const doc = appState.doc;
     const selShapes = doc.shapes.filter((s) => sel.has(s.id));
