@@ -127,7 +127,9 @@ export function createViewport(container, plate) {
   }
 
   requestRender();
-  return { setParts, requestRender, setXray, setLift, setPlate, setView };
+  // For the 3D editing handles (view3d/edit3d.js).
+  const internals = { scene, camera, dom: renderer.domElement, orbit: controls, partsGroup };
+  return { setParts, requestRender, setXray, setLift, setPlate, setView, internals };
 }
 
 function makeBuildPlate({ width, depth }) {

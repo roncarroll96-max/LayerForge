@@ -396,3 +396,10 @@ body.drop-hot::after {
 .layer-empty { padding: 3px 6px 3px 28px; font-size: 11px; color: var(--text-dim); font-style: italic; }
 .own-thick, .span-mark { font-size: 10px; color: var(--text-dim); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; white-space: nowrap; }
 .layers-note { margin: 10px 6px; font-size: 12px; }
+
+/* 3D editing tools: a second bar under the view bar, and the selection box in the side panel. */
+.view-bar.tool3d-bar { top: 52px; }
+.sel3d { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.sel3d-title { font-weight: 600; color: var(--accent-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sel3d .field { display: flex; align-items: center; gap: 6px; }
+.sel3d .field input { width: 80px; }

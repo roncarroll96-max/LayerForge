@@ -18,6 +18,7 @@ import {
 import { CIRCLE_LEVELS } from '../core/circles.js';
 import { setStatus } from './shell.js';
 import { runBoolean } from './booleanTools.js';
+import { setLift } from '../core/transform3d.js';
 import { BOOLEAN_OPS, booleanReason } from '../core/booleanCommands.js';
 import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
 import {
@@ -37,7 +38,7 @@ export function initPropertiesPanel(body, title) {
 
   function render() {
     const shapes = selectedShapes();
-    const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '')).join('|') || 'none')
+    const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '') + ':' + (s.lift || 0)).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
       + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
@@ -585,6 +586,12 @@ export function initPropertiesPanel(body, title) {
     });
     if (!same) { field.querySelector('input').placeholder = 'mixed'; field.querySelector('input').value = ''; }
     row(field);
+    const sameLift = shapes.every((s) => (s.lift || 0) === (shapes[0].lift || 0));
+    const liftField = numField('Lift', sameLift ? shapes[0].lift || 0 : 0, (v) => setLift(ids, v), {
+      min: -500, max: 500, title: 'How far above its layer\'s base the shape starts (0 = resting on the layer). You can also drag it up or down in the 3D view',
+    });
+    if (!sameLift) { liftField.querySelector('input').placeholder = 'mixed'; liftField.querySelector('input').value = ''; }
+    row(liftField);
     const info = document.createElement('p');
     info.className = 'hint small';
     if (shapes.length === 1) {

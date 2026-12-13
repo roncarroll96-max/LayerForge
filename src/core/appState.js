@@ -28,6 +28,7 @@ export const appState = {
   historyVersion: 0,       // bumps when undo/redo availability may have changed
   selection: [],           // selected shape ids
   tool: 'select',
+  tool3d: 'move',          // 3D view: select | move | rotate | scale | drop (pick what to rest on)
   snap: { enabled: true, step: 1 }, // mm
   lockProportions: true,
 

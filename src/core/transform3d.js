@@ -1,0 +1,138 @@
+// Changes made with the 3D handles, each one undo step. All values are in design coordinates
+// (the way the piece is seen, before any face-down flip).
+import { appState } from './appState.js';
+import { changeDoc } from './document.js';
+import { layerById } from './layers.js';
+import { getMesh } from './meshStore.js';
+import { meshShapeFromTriangles } from '../io/meshShapes.js';
+
+const DEG = Math.PI / 180;
+const round = (v) => Math.round(v * 1000) / 1000;
+const normalizeAngle = (a) => { let r = a % 360; if (r > 180) r -= 360; if (r <= -180) r += 360; return round(r); };
+
+function eachShape(ids, fn) {
+  const set = new Set(ids);
+  changeDoc((doc) => { for (const s of doc.shapes) if (set.has(s.id)) fn(s, doc); });
+}
+
+// Slide across the plate (dx, dy) and lift up or down (dz) above each shape's layer.
+export function moveShapes3d(ids, { dx = 0, dy = 0, dz = 0 }) {
+  eachShape(ids, (s) => {
+    s.x = round(s.x + dx);
+    s.y = round(s.y + dy);
+    if (dz) s.lift = round((s.lift || 0) + dz);
+  });
+}
+
+// Lift above the layer's base (0 = resting on it). Typing a value, so repeats merge into one undo.
+export function setLift(ids, value) {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return;
+  eachShape(ids, (s) => { s.lift = round(v); });
+}
+
+// Rest the selection on top of another object, its lowest point at `top` (design height); the
+// shapes keep their heights relative to each other. It joins the layer that starts at that height
+// (so it rests on that layer like everything else there), or else the object's own layer, lifted.
+// Returns the layer it went to.
+export function dropShapesOn(ids, { dx = 0, dy = 0, layerId, top }) {
+  const layers = appState.doc.layers;
+  const L = layers.find((l) => !l.inlay && Math.abs(l.base - top) < 1e-3) || layerById(layerId);
+  if (!L) return null;
+  const shapes = appState.doc.shapes.filter((s) => ids.includes(s.id));
+  const bottom = Math.min(...shapes.map((s) => s.z));
+  const dz = top - bottom;
+  eachShape(ids, (s) => {
+    s.x = round(s.x + dx);
+    s.y = round(s.y + dy);
+    s.layerId = L.id;
+    s.lift = round(s.z + dz - L.base);
+  });
+  return L;
+}
+
+// Spin around the vertical axis through `center` ([x, y]) by `angle` degrees.
+export function spinShapes3d(ids, angle, [cx, cy]) {
+  const c = Math.cos(angle * DEG), sn = Math.sin(angle * DEG);
+  eachShape(ids, (s) => {
+    const dx = s.x - cx, dy = s.y - cy;
+    s.x = round(cx + dx * c - dy * sn);
+    s.y = round(cy + dx * sn + dy * c);
+    s.rotation = normalizeAngle((s.rotation || 0) + angle);
+  });
+}
+
+// Tilt imported models: `m` is a 3×3 rotation (rows) about `pivot` ([x, y, z], design coordinates;
+// by default each model's own centre). The turn is baked into the model, so its outline from
+// above, size and height all follow. The lowest point stays at the height it had (so a model
+// resting on something keeps resting on it), and never goes below the build plate.
+export function tiltModels(ids, m, pivot = null) {
+  const made = new Map();
+  for (const s of appState.doc.shapes) {
+    if (!ids.includes(s.id) || s.type !== 'mesh') continue;
+    const mesh = getMesh(s.params.meshId);
+    if (!mesh) continue;
+    const nat = s.params.natural;
+    const kx = s.width / nat.w, ky = s.height / nat.h, kz = s.thickness / nat.d;
+    const a = (s.rotation || 0) * DEG, c = Math.cos(a), sn = Math.sin(a);
+    const src = mesh.positions;
+    const out = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i += 3) {
+      const x0 = src[i] * kx, y0 = src[i + 1] * ky, z0 = src[i + 2] * kz - s.thickness / 2;
+      const x = x0 * c - y0 * sn, y = x0 * sn + y0 * c; // its spin, baked in too
+      out[i] = m[0][0] * x + m[0][1] * y + m[0][2] * z0;
+      out[i + 1] = m[1][0] * x + m[1][1] * y + m[1][2] * z0;
+      out[i + 2] = m[2][0] * x + m[2][1] * y + m[2][2] * z0;
+    }
+    const ns = meshShapeFromTriangles(out, mesh.triangles, { name: s.name, colorId: s.colorId });
+    if (!ns) continue;
+    let ctr = [s.x, s.y, s.z + s.thickness / 2];
+    if (pivot) {
+      const d = [ctr[0] - pivot[0], ctr[1] - pivot[1], ctr[2] - pivot[2]];
+      ctr = [0, 1, 2].map((r) => pivot[r] + m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]);
+    }
+    made.set(s.id, { ns, x: ctr[0] + ns.x, y: ctr[1] + ns.y, bottom: ctr[2] + ns.z, oldBottom: s.z });
+  }
+  if (!made.size) return 0;
+  const all = [...made.values()];
+  const dz = Math.min(...all.map((r) => r.oldBottom)) - Math.min(...all.map((r) => r.bottom));
+  for (const r of all) r.bottom = Math.max(0, r.bottom + dz);
+  changeDoc((doc) => {
+    doc.shapes = doc.shapes.map((s) => {
+      const r = made.get(s.id);
+      if (!r) return s;
+      const L = layerById(s.layerId, doc);
+      return {
+        ...s,
+        x: round(r.x),
+        y: round(r.y),
+        width: r.ns.width,
+        height: r.ns.height,
+        rotation: 0,
+        ownThickness: r.ns.thickness,
+        lift: round(r.bottom - (L?.base || 0)),
+        params: r.ns.params,
+      };
+    });
+  });
+  return made.size;
+}
+
+// Scale around `center` ([x, y]). single: one shape scaled along its own width and height; several
+// shapes scale their positions too, and a rotated shape's size follows the nearer axis. sz scales
+// the thickness (the shapes get their own thickness).
+export function scaleShapes3d(ids, { sx = 1, sy = 1, sz = 1, center: [cx, cy], single = false }) {
+  eachShape(ids, (s) => {
+    if (single) {
+      s.width = round(s.width * sx);
+      s.height = round(s.height * sy);
+    } else {
+      s.x = round(cx + (s.x - cx) * sx);
+      s.y = round(cy + (s.y - cy) * sy);
+      const swap = Math.abs(Math.sin((s.rotation || 0) * DEG)) > Math.SQRT1_2;
+      s.width = round(s.width * (swap ? sy : sx));
+      s.height = round(s.height * (swap ? sx : sy));
+    }
+    if (Math.abs(sz - 1) > 1e-4) s.ownThickness = round(Math.max(0.05, s.thickness * sz));
+  });
+}

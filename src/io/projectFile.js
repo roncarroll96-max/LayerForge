@@ -89,6 +89,7 @@ export function parseProject(text, fileName = 'Untitled') {
       restsOn: s.restsOn ? String(s.restsOn) : null,
       layerId: s.layerId ? String(s.layerId) : null,
       ownThickness: Number.isFinite(s.ownThickness) && s.ownThickness > 0 ? s.ownThickness : null,
+      lift: num(s.lift, 0),
       groupId: s.groupId && groups[s.groupId] ? String(s.groupId) : null,
       params: s.params && typeof s.params === 'object' ? s.params : {},
     });

@@ -5,7 +5,8 @@
 //
 // doc.layers: bottom first, [{ id, name, thickness, visible, locked, inlay }]
 // doc.activeLayerId: where new shapes go · doc.faceDown: print upside down (flip + mirror in 3D)
-// shape.layerId, shape.ownThickness (null = the layer's thickness)
+// shape.layerId, shape.ownThickness (null = the layer's thickness), shape.lift (mm above the layer's
+// base, 0 by default; set by moving up and down in 3D or dropping onto another object)
 import { appState, setState } from './appState.js';
 import {
   changeDoc, newId, setSelection, groupChain, groupMembers, pruneGroups, resolveHeights,
@@ -52,7 +53,8 @@ export function applyLayers(doc) {
     let L = index.has(s.layerId) ? doc.layers[index.get(s.layerId)] : null;
     if (!L) { L = active; s.layerId = L.id; }
     if (!(s.ownThickness > 0)) s.ownThickness = null;
-    s.z = L.base;
+    s.lift = Number.isFinite(s.lift) ? Math.max(round(s.lift), -L.base) : 0; // never below the plate
+    s.z = round(L.base + s.lift);
     s.thickness = s.ownThickness ?? L.depth;
     s.restsOn = null;
   }

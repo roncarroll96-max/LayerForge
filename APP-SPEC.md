@@ -76,6 +76,23 @@ Built in milestones, with the core loop first, so there's a usable app early.
 **Layers (0.7)**: see [APP-SPEC-layers.md](APP-SPEC-layers.md): layers as height bands, inlays,
 face-down printing and an exploded 3D view.
 
+**3D handles (0.71)**: editing in the 3D view, one tool at a time:
+- **Select (Q):** click an object (its group comes along, as in 2D); Shift adds. Drag a selected
+  object to slide it across the plate; let go over another object and it rests on top of it
+  (joining the layer that starts at that height, or the object's own layer, lifted). Inlay shapes
+  only slide. Drag empty space to orbit.
+- **Move (W):** arrows and plane squares. Up and down sets a **lift**: how far above its layer's base
+  a shape starts (0 = resting on the layer; never below the plate). Lift is also a field in the
+  Properties panel and the 3D side panel, with "Rest on its layer".
+- **Rotate (E):** the vertical ring spins any shape. Only imported models (STL/3MF) also show the
+  tilt rings; a tilt is baked into the model, and it keeps its lowest point at the same height.
+- **Scale (R):** width, depth and thickness handles (thickness gives the shapes their own); one
+  shape scales along its own sides; thickness grows up from the layer.
+- **Drop on (D):** click an object to rest the selection on it, keeping its place across the plate.
+- While a handle is dragged only an orange outline moves; the model rebuilds when you let go. Each
+  drag is one undo step. Shift snaps (1 mm, 15°, 5%). Esc clears the selection, Delete deletes.
+- Versions stay in the 0.7x range until most features work; 1.0 comes later.
+
 ### Later (not in version 1)
 - Multiple build plates per project
 - Painted surfaces (coloring individual faces in 3D)
@@ -176,6 +193,12 @@ face-down printing and an exploded 3D view.
 | Curve fitting | A fitted curve must stay within the tolerance along its whole length, not just at the traced points; where no curve fits, the original straight edges are kept | Fix after a bug report (0.7) |
 | Aligning objects | Two or more items (a group counts as one item) align by left / center / right, top / middle / bottom or both centers, to the selection box, a key object or the build plate (a single item aligns to the plate). The key object is the item clicked last; while aligning to it, a plain click on a selected item makes it the key without changing the selection, and the canvas marks it KEY. Shortcuts: Alt+arrows, Alt+Home (both centers), Alt+Page Down / Page Up (center lines). Also in the right-click menu | You asked (0.7); key-object rules and shortcuts assumed |
 | Boolean tools and Weld | Boolean Union, Subtract and Intersection work on exactly two items (a shape or a whole group each); Weld merges any number of shapes. Every shape must be closed and flat (no open lines, no imported models), otherwise the tools are grayed out and say why. A group counts as one shape filled with the even-odd rule (a circle grouped with a smaller circle inside it is a donut); Weld ignores groups. Subtract cuts the second item selected out of the first and deletes it. The result takes its color and height from the first item (for Subtract, the one kept). One stacked button on the tool strip: a click runs its active tool (Boolean Assistant at first); the corner arrow, click-and-hold or right-click opens the menu, and the tool picked there becomes the active one. The Boolean Assistant shows every result (Union, Subtract both ways, Intersection, Weld) as a picture; hovering previews it on the design, a click chooses, OK applies. Shortcuts: Ctrl+B Assistant, Alt++ Union, Alt+− Subtract, Alt+* Intersection, Alt+W Weld (not Ctrl+W, which closes the browser tab). Also in the right-click menu and the properties panel | You asked (0.7), modeled on LightBurn; result color, Weld shortcut and Assistant layout assumed |
+| 3D handles (0.71) | One tool at a time: Select Q, Move W, Rotate E, Scale R, plus Drop on D | You |
+| 3D up and down | Free lift above the shape's layer (layers still set the base) | You |
+| 3D rotation | Every shape spins; only imported models tilt, baked into the model, keeping its lowest point | You (keeping the lowest point found during the build) |
+| 3D scale | Width, depth and thickness; thickness gives the shapes their own | You |
+| Dropping onto objects | Drag a selected object and let go over another to rest on it, or Drop on (D) and click the target; it joins the layer that starts at that height, otherwise the target's layer, lifted | You asked; layer rule assumed |
+| Version numbers | Stay in 0.7x (0.71.0, 0.72.0, …) until most features work; no 1.0 yet | You |
 
 ## Open questions
 - ~~**easyCAD3D `.e3d` import**~~ **Resolved in 0.6:** an `.e3d` file is a zip with each part's 2D outline,

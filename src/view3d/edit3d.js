@@ -1,0 +1,466 @@
+// Editing in the 3D view: click to select, handles to move, rotate and scale (one tool at a time:
+// Q select, W move, E rotate, R scale), drag a selected object to slide it and drop it onto
+// whatever is under it, and "Drop on" (D) to rest the selection on top of an object you click.
+//
+// While a handle is dragged only an outline of the selection moves (the model rebuilds when you
+// let go), so big designs stay smooth. Everything works in design coordinates; the 3D view may
+// show the print turned over (face-down), which printFrame() maps.
+import * as THREE from 'three';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { appState, setState, subscribe } from '../core/appState.js';
+import {
+  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected,
+} from '../core/document.js';
+import { isShown, isLocked, layerById } from '../core/layers.js';
+import { hitTest, worldRings, shapesBBox } from '../core/geometry.js';
+import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
+import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
+import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
+import { setStatus, setHint } from '../ui/shell.js';
+import { createLogger } from '../core/log.js';
+
+const log = createLogger('edit3d');
+const DEG = Math.PI / 180;
+const ACCENT = 0xf28c28;
+const fmt = (v) => String(Math.round(v * 100) / 100);
+
+export const TOOLS_3D = {
+  select: { key: 'Q', label: 'Select', hint: 'Click to select (Shift adds) · drag a selected object to slide it; let go over another object to rest on it · drag empty space to orbit' },
+  move: { key: 'W', label: 'Move', hint: 'Drag an arrow to move along it, a square to slide in that plane; the blue arrow lifts above the layer · Shift snaps to 1 mm' },
+  rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin; the red and green rings tilt imported models (flat shapes only spin) · Shift snaps to 15°' },
+  scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
+  drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
+};
+
+export function initEdit3d(viewport, sidePanel) {
+  const { scene, camera, dom, orbit, partsGroup } = viewport.internals;
+  const raycaster = new THREE.Raycaster();
+
+  // The selection outline lives inside a proxy object that the handles move, turn and stretch.
+  const proxy = new THREE.Object3D();
+  scene.add(proxy);
+  const outlineMat = new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true, opacity: 0.95 });
+  let outline = null;
+
+  const tc = new TransformControls(camera, dom);
+  tc.setSize(0.85);
+  const tcHelper = tc.getHelper();
+  scene.add(tcHelper);
+  tc.addEventListener('change', () => viewport.requestRender());
+  tc.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; });
+
+  let frame = printFrame();
+  let start = null; // handle drag: what the selection looked like when it began
+  let body = null;  // dragging a selected object itself
+
+  // ---------- picking ----------
+  function rayFrom(e) {
+    const r = dom.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+    return raycaster;
+  }
+
+  // The shape under the pointer: the hit on the model, mapped back to the design.
+  function pickShape(e) {
+    const hits = rayFrom(e).intersectObjects(partsGroup.children, false);
+    if (!hits.length) return null;
+    const h = hits[0];
+    frame = printFrame();
+    const [x, y, z] = frame.map([h.point.x, h.point.y, h.point.z - h.object.position.z]);
+    const camDist = camera.position.distanceTo(h.point);
+    const tol = Math.max(0.05, camDist * 0.002);
+    let best = null, bestScore = Infinity;
+    const shapes = appState.doc.shapes;
+    for (let i = 0; i < shapes.length; i++) {
+      const s = shapes[i];
+      if (!isShown(s) || isLocked(s)) continue;
+      const out = z < s.z ? s.z - z : z > s.z + s.thickness ? z - s.z - s.thickness : 0;
+      if (out > tol + 0.05) continue;
+      if (!hitTest(s, [x, y], tol)) continue;
+      const score = out * 1000 - i * 1e-6; // inside its height band first, then higher in the stack
+      if (score < bestScore) { best = s; bestScore = score; }
+    }
+    return best;
+  }
+
+  // ---------- outline and handles ----------
+  function selectionInfo(shapes = selectedShapes()) {
+    if (!shapes.length) return null;
+    const b = shapesBBox(shapes);
+    if (!b) return null;
+    const zMin = Math.min(...shapes.map((s) => s.z));
+    const zMax = Math.max(...shapes.map((s) => s.z + s.thickness));
+    return { b, zMin, zMax, cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, cz: (zMin + zMax) / 2 };
+  }
+
+  function liftOf(shapes) {
+    if (!appState.exploded.on) return 0;
+    const lifts = explodeOffsets(appState.exploded.gap);
+    return lifts.get(shapes[0]?.layerId) || 0;
+  }
+
+  // Puts the proxy where the handles should be (centre of the selection, turned to a single
+  // shape's own angle for Scale) and rebuilds the outline in the proxy's own coordinates.
+  function refresh() {
+    if (start || body) return;
+    if (outline) { proxy.remove(outline); outline.geometry.dispose(); outline = null; }
+    proxy.position.set(0, 0, 0); proxy.quaternion.identity(); proxy.scale.set(1, 1, 1);
+    const shapes = selectedShapes().filter(isShown);
+    const info = appState.mode === 'view3d' ? selectionInfo(shapes) : null;
+    if (!info) { tc.detach(); renderSidePanel(); viewport.requestRender(); return; }
+    frame = printFrame();
+    const lift = liftOf(shapes);
+    const tool = appState.tool3d;
+    const single = shapes.length === 1;
+    // Scale stretches from the design's bottom (the thickness grows upward from the layer).
+    const anchorZ = tool === 'scale' ? info.zMin : info.cz;
+    const [px, py, pz] = frame.map([info.cx, info.cy, anchorZ]);
+    proxy.position.set(px, py, pz + lift);
+    if (tool === 'scale' && single) {
+      const rot = (shapes[0].rotation || 0) * (frame.flip ? -1 : 1);
+      proxy.rotation.set(0, 0, rot * DEG);
+    }
+    proxy.updateMatrixWorld(true);
+
+    // Outline: each shape's outline at its bottom and top (or just a box for huge selections).
+    const pts = [];
+    const v = new THREE.Vector3();
+    const push = (x, y, z) => {
+      const [wx, wy, wz] = frame.map([x, y, z]);
+      v.set(wx, wy, wz + lift);
+      proxy.worldToLocal(v);
+      pts.push(v.x, v.y, v.z);
+    };
+    const ringCount = shapes.reduce((n, s) => n + worldRings(s).reduce((m, r) => m + r.length, 0), 0);
+    if (ringCount < 20000) {
+      for (const s of shapes) {
+        for (const ring of worldRings(s)) {
+          for (const z of [s.z, s.z + s.thickness]) {
+            for (let i = 0; i < ring.length; i++) {
+              const a = ring[i], c = ring[(i + 1) % ring.length];
+              push(a[0], a[1], z); push(c[0], c[1], z);
+            }
+          }
+        }
+      }
+    }
+    const { b, zMin, zMax } = info;
+    const corners = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i], c = corners[(i + 1) % 4];
+      for (const z of [zMin, zMax]) { push(a[0], a[1], z); push(c[0], c[1], z); }
+      push(a[0], a[1], zMin); push(a[0], a[1], zMax);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    outline = new THREE.LineSegments(g, outlineMat);
+    outline.renderOrder = 10;
+    proxy.add(outline);
+
+    // Handles for the current tool.
+    if (tool === 'move' || tool === 'rotate' || tool === 'scale') {
+      tc.setMode(tool === 'move' ? 'translate' : tool);
+      tc.setSpace(tool === 'scale' && single ? 'local' : 'world');
+      const models = shapes.every((s) => s.type === 'mesh');
+      const tilt = tool === 'rotate' && models;
+      tc.showX = tool !== 'rotate' || tilt;
+      tc.showY = tool !== 'rotate' || tilt;
+      tc.showZ = true;
+      tc.showE = false;
+      tc.showXYZE = false;
+      tc.attach(proxy);
+    } else {
+      tc.detach();
+    }
+    renderSidePanel();
+    viewport.requestRender();
+  }
+
+  // ---------- handle drags ----------
+  tc.addEventListener('mouseDown', () => {
+    const shapes = selectedShapes().filter(isShown);
+    const info = selectionInfo(shapes);
+    if (!info) return;
+    start = {
+      ids: shapes.map((s) => s.id),
+      info,
+      pos: proxy.position.clone(),
+      quat: proxy.quaternion.clone(),
+      single: shapes.length === 1,
+      axis: tc.axis,
+    };
+  });
+
+  tc.addEventListener('objectChange', () => {
+    if (!start) return;
+    setHint(readout());
+  });
+
+  function readout() {
+    const mode = tc.getMode();
+    if (mode === 'translate') {
+      const d = designDelta();
+      return `Move: X ${fmt(d.dx)} · Y ${fmt(d.dy)} · lift ${fmt(d.dz)} mm`;
+    }
+    if (mode === 'rotate') {
+      const e = new THREE.Euler().setFromQuaternion(start.quat.clone().invert().multiply(proxy.quaternion), 'XYZ');
+      return `Rotate: ${['X', 'Y', 'Z'].map((k, i) => `${k} ${fmt([e.x, e.y, e.z][i] / DEG)}°`).join(' · ')}`;
+    }
+    const s = proxy.scale;
+    return `Scale: width ${fmt(s.x * 100)}% · depth ${fmt(s.y * 100)}% · thickness ${fmt(s.z * 100)}%`;
+  }
+
+  function designDelta() {
+    const d = proxy.position.clone().sub(start.pos);
+    const k = frame.flip ? -1 : 1;
+    return { dx: d.x * k, dy: d.y, dz: d.z * k };
+  }
+
+  tc.addEventListener('mouseUp', () => {
+    if (!start) return;
+    const s = start;
+    const mode = tc.getMode();
+    const { cx, cy, cz } = s.info;
+    try {
+      if (mode === 'translate') {
+        const d = designDelta();
+        if (Math.hypot(d.dx, d.dy, d.dz) > 1e-4) {
+          moveShapes3d(s.ids, d);
+          setStatus(`Moved ${s.ids.length} shape(s): X ${fmt(d.dx)}, Y ${fmt(d.dy)}, lift ${fmt(d.dz)} mm`);
+        }
+      } else if (mode === 'rotate') {
+        const q = s.quat.clone().invert().multiply(proxy.quaternion);
+        const m4 = new THREE.Matrix4().makeRotationFromQuaternion(q);
+        const e = m4.elements; // column-major
+        let m = [[e[0], e[4], e[8]], [e[1], e[5], e[9]], [e[2], e[6], e[10]]];
+        if (frame.flip) m = m.map((row, r) => row.map((val, c) => val * (r === 1 ? 1 : -1) * (c === 1 ? 1 : -1)));
+        const tilted = Math.abs(m[2][2] - 1) > 1e-6;
+        if (!tilted) {
+          const angle = Math.atan2(m[1][0], m[0][0]) / DEG;
+          if (Math.abs(angle) > 1e-4) {
+            spinShapes3d(s.ids, angle, [cx, cy]);
+            setStatus(`Turned ${s.ids.length} shape(s) by ${fmt(angle)}°`);
+          }
+        } else {
+          const n = tiltModels(s.ids, m, s.ids.length > 1 ? [cx, cy, cz] : null);
+          setStatus(n ? `Tilted ${n} model(s); the turn is now part of the model` : 'Only imported models can tilt; flat shapes only spin');
+        }
+      } else if (mode === 'scale') {
+        const k = proxy.scale;
+        const sx = Math.max(0.01, Math.abs(k.x)), sy = Math.max(0.01, Math.abs(k.y)), sz = Math.max(0.01, Math.abs(k.z));
+        if (Math.abs(sx - 1) + Math.abs(sy - 1) + Math.abs(sz - 1) > 1e-4) {
+          scaleShapes3d(s.ids, { sx, sy, sz, center: [cx, cy], single: s.single });
+          setStatus(`Scaled ${s.ids.length} shape(s): width ${fmt(sx * 100)}%, depth ${fmt(sy * 100)}%, thickness ${fmt(sz * 100)}%`);
+        }
+      }
+    } catch (err) {
+      log.error('3D edit failed', err);
+      setStatus(err.message || '3D edit failed', true);
+    }
+    start = null;
+    setHint(TOOLS_3D[appState.tool3d].hint);
+    refresh();
+  });
+
+  // Shift snaps.
+  function applySnap(shift) {
+    tc.setTranslationSnap(shift ? 1 : null);
+    tc.setRotationSnap(shift ? 15 * DEG : null);
+    tc.setScaleSnap(shift ? 0.05 : null);
+  }
+  window.addEventListener('keydown', (e) => { if (e.key === 'Shift') applySnap(true); });
+  window.addEventListener('keyup', (e) => { if (e.key === 'Shift') applySnap(false); });
+  window.addEventListener('blur', () => applySnap(false));
+
+  // ---------- clicking, dragging a selected object, drop on ----------
+  let down = null;
+  dom.addEventListener('pointerdown', (e) => {
+    if (appState.mode !== 'view3d' || e.button !== 0) return;
+    if (tc.dragging || tc.axis) return; // the handles have it
+    const shape = pickShape(e);
+    down = { x: e.clientX, y: e.clientY, shape, moved: false };
+    const selected = shape && appState.selection.includes(shape.id);
+    if (selected && appState.tool3d !== 'drop' && !e.shiftKey) {
+      // Dragging a selected object slides it across the plate (no orbiting).
+      orbit.enabled = false;
+      const shapes = selectedShapes().filter(isShown);
+      const info = selectionInfo(shapes);
+      const [, , pz] = printFrame().map([0, 0, frame.flip ? info.zMax : info.zMin]);
+      const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -(pz + liftOf(shapes)));
+      const p0 = rayFrom(e).ray.intersectPlane(plane, new THREE.Vector3());
+      if (p0) body = { ids: shapes.map((s) => s.id), plane, p0, last: [0, 0], started: false };
+      dom.setPointerCapture(e.pointerId);
+    }
+  });
+
+  dom.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) down.moved = true;
+    if (!body || !down.moved) return;
+    const p = rayFrom(e).ray.intersectPlane(body.plane, new THREE.Vector3());
+    if (!p) return;
+    const k = frame.flip ? -1 : 1;
+    let dx = (p.x - body.p0.x) * k, dy = p.y - body.p0.y;
+    if (e.shiftKey) { dx = Math.round(dx); dy = Math.round(dy); }
+    if (!body.started) { beginGesture(); body.started = true; }
+    moveShapes3d(body.ids, { dx: dx - body.last[0], dy: dy - body.last[1] });
+    body.last = [dx, dy];
+    setHint(`Slide: X ${fmt(dx)} · Y ${fmt(dy)} mm · let go over another object to rest on it`);
+  });
+
+  function finishPointer(e) {
+    if (!down) return;
+    const d = down;
+    down = null;
+    orbit.enabled = true;
+    if (body) {
+      const b = body;
+      body = null;
+      if (b.started) {
+        const landed = dropWhereItIs(b.ids);
+        endGesture();
+        setStatus(landed || `Moved ${b.ids.length} shape(s) X ${fmt(b.last[0])}, Y ${fmt(b.last[1])} mm`);
+        setHint(TOOLS_3D[appState.tool3d].hint);
+        refresh();
+        return;
+      }
+    }
+    if (d.moved || e.type === 'pointercancel') return; // that was an orbit
+    clickAt(d.shape, e);
+  }
+  dom.addEventListener('pointerup', finishPointer);
+  dom.addEventListener('pointercancel', finishPointer);
+
+  function clickAt(shape, e) {
+    if (appState.tool3d === 'drop') {
+      if (!shape) return;
+      dropOnto(shape);
+      return;
+    }
+    if (!shape) { if (!e.shiftKey) setSelection([]); return; }
+    const unit = withGroups([shape.id]);
+    if (e.shiftKey || e.ctrlKey || e.metaKey) toggleInSelection(unit);
+    else setSelection(unit);
+  }
+
+  // After a slide: rest on the highest other object under the selection's footprint, if any.
+  function dropWhereItIs(ids) {
+    const shapes = appState.doc.shapes.filter((s) => ids.includes(s.id));
+    if (shapes.some((s) => layerById(s.layerId)?.inlay)) return null; // inlays stay sunk in their layer
+    const target = highestUnder(shapes);
+    if (!target) return null;
+    const top = target.z + target.thickness;
+    const bottom = Math.min(...shapes.map((s) => s.z));
+    const L0 = shapes[0].layerId;
+    if (Math.abs(top - bottom) < 1e-3 && shapes.every((s) => s.layerId === L0)) return null; // already resting there
+    const L = dropShapesOn(ids, { layerId: target.layerId, top });
+    return L ? `Resting on ${target.name} (layer ${L.name}, ${fmt(top)} mm up)` : null;
+  }
+
+  function highestUnder(shapes) {
+    const ids = new Set(shapes.map((s) => s.id));
+    const foot = shapes.flatMap((s) => shapePieces(s));
+    const fb = shapesBBox(shapes);
+    if (!foot.length || !fb) return null;
+    let best = null;
+    for (const o of appState.doc.shapes) {
+      if (ids.has(o.id) || !isShown(o)) continue;
+      const ob = shapesBBox([o]);
+      if (!ob || ob.minX > fb.maxX || ob.maxX < fb.minX || ob.minY > fb.maxY || ob.maxY < fb.minY) continue;
+      if (best && o.z + o.thickness <= best.z + best.thickness) continue;
+      if (piecesArea(intersectPieces(foot, shapePieces(o))) > 0.01) best = o;
+    }
+    return best;
+  }
+
+  function dropOnto(target) {
+    const ids = appState.selection.filter((id) => id !== target.id);
+    if (!ids.length) { setStatus('Select what to drop first, then pick Drop on and click the object to rest it on', true); return; }
+    if (ids.length !== appState.selection.length) setStatus('The object you clicked is part of the selection; it stays where it is');
+    const top = target.z + target.thickness;
+    const L = dropShapesOn(ids, { layerId: target.layerId, top });
+    if (L) setStatus(`Resting on ${target.name} (layer ${L.name}, ${fmt(top)} mm up)`);
+    setState({ tool3d: 'move' });
+  }
+
+  // ---------- 3D side panel: what's selected ----------
+  function renderSidePanel() {
+    if (!sidePanel) return;
+    const shapes = selectedShapes();
+    sidePanel.replaceChildren();
+    if (!shapes.length) {
+      const p = document.createElement('p');
+      p.className = 'hint small';
+      p.textContent = 'Click an object to select it.';
+      sidePanel.appendChild(p);
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'sel3d-title';
+    head.textContent = shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`;
+    const layers = [...new Set(shapes.map((s) => layerById(s.layerId)?.name || '?'))];
+    const zMin = Math.min(...shapes.map((s) => s.z)), zMax = Math.max(...shapes.map((s) => s.z + s.thickness));
+    const info = document.createElement('p');
+    info.className = 'hint small';
+    info.textContent = `${layers.length === 1 ? `Layer ${layers[0]}` : `${layers.length} layers`} · from ${fmt(zMin)} to ${fmt(zMax)} mm`;
+    const label = document.createElement('label');
+    label.className = 'field';
+    label.title = 'How far above its layer\'s base it starts (0 = resting on the layer)';
+    const span = document.createElement('span');
+    span.textContent = 'Lift';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = '0.1';
+    const same = shapes.every((s) => (s.lift || 0) === (shapes[0].lift || 0));
+    input.value = same ? fmt(shapes[0].lift || 0) : '';
+    if (!same) input.placeholder = 'mixed';
+    input.addEventListener('change', () => { if (input.value !== '') setLift(shapes.map((s) => s.id), Number(input.value)); });
+    const unit = document.createElement('span');
+    unit.className = 'unit';
+    unit.textContent = 'mm';
+    label.append(span, input, unit);
+    const rest = document.createElement('button');
+    rest.type = 'button';
+    rest.className = 'action-btn';
+    rest.textContent = 'Rest on its layer';
+    rest.title = 'Lift 0: sit on the layer\'s base again';
+    rest.disabled = shapes.every((s) => !s.lift);
+    rest.addEventListener('click', () => setLift(shapes.map((s) => s.id), 0));
+    sidePanel.append(head, info, label, rest);
+  }
+
+  // ---------- tool buttons and keys ----------
+  function setTool(name) {
+    if (!TOOLS_3D[name]) return;
+    setState({ tool3d: name });
+  }
+  for (const b of document.querySelectorAll('[data-tool3d]')) b.addEventListener('click', () => setTool(b.dataset.tool3d));
+  function syncButtons() {
+    for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
+    dom.style.cursor = appState.tool3d === 'drop' ? 'crosshair' : '';
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (appState.mode !== 'view3d' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
+    const k = e.key.toLowerCase();
+    const tool = Object.entries(TOOLS_3D).find(([, t]) => t.key.toLowerCase() === k)?.[0];
+    if (tool) { e.preventDefault(); setTool(tool); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (appState.tool3d === 'drop') setTool('move');
+      else setSelection([]);
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+  });
+
+  subscribe((s, patch) => {
+    if ('tool3d' in patch) { syncButtons(); if (s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint); }
+    if ('mode' in patch && s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint);
+    if ('selection' in patch || 'docVersion' in patch || 'mode' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch) refresh();
+  });
+  syncButtons();
+  refresh();
+  return { refresh, setTool };
+}

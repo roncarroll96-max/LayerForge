@@ -33,6 +33,16 @@ function faceDown(s, total) {
   return { ...s, ...regionFromWorldPieces(pieces), type: 'region', z };
 }
 
+// How the design maps onto the print as shown in the 3D view: face-down turns it over around the
+// Y axis, (x, y, z) -> (-x, y, total - z), which is its own inverse.
+export function printFrame() {
+  const heights = resolveHeights();
+  const shown = appState.doc.shapes.filter(isShown);
+  const total = Math.max(0, ...shown.map((s) => (heights.get(s.id) ?? 0) + s.thickness));
+  const flip = !!appState.doc.faceDown;
+  return { flip, total, map: ([x, y, z]) => (flip ? [-x, y, total - z] : [x, y, z]) };
+}
+
 // Exploded view: how far each layer lifts, by layer id. Shown layers keep their order (turned
 // over for face-down) and each lifts `gap` mm more than the one under it.
 export function explodeOffsets(gap) {
