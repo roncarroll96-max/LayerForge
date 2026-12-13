@@ -171,6 +171,7 @@ Built in milestones, with the core loop first, so there's a usable app early.
 | Right-click menus | Right-clicking a shape on the canvas (select or node tool) or a row in the Objects list opens a menu: Edit nodes, Simplify (a little 0.1 mm / more 0.25 mm / a lot 0.5 mm), Convert to path, Rename (list), Duplicate, Delete, Raise, Lower, Group, Ungroup, Hide | You (0.7); simplify levels assumed |
 | Undo keeps the view | Undo and redo leave the zoom and pan as they are, unless the build plate size itself changes | You |
 | Curve fitting | A fitted curve must stay within the tolerance along its whole length, not just at the traced points; where no curve fits, the original straight edges are kept | Fix after a bug report (0.7) |
+| Aligning objects | Two or more items (a group counts as one item) align by left / center / right, top / middle / bottom or both centers, to the selection box, a key object or the build plate (a single item aligns to the plate). The key object is the item clicked last; while aligning to it, a plain click on a selected item makes it the key without changing the selection, and the canvas marks it KEY. Shortcuts: Alt+arrows, Alt+Home (both centers), Alt+Page Down / Page Up (center lines). Also in the right-click menu | You asked (0.7); key-object rules and shortcuts assumed |
 
 ## Open questions
 - ~~**easyCAD3D `.e3d` import**~~ **Resolved in 0.6:** an `.e3d` file is a zip with each part's 2D outline,

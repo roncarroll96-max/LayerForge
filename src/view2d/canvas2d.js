@@ -137,7 +137,8 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
   });
 
   subscribe((state, patch) => {
-    if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch) requestRender();
+    if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch
+      || 'alignTo' in patch || 'keyId' in patch) requestRender();
     if ('plate' in patch) fitPlate();
     if ('mode' in patch && state.mode === 'design2d') requestRender();
   });

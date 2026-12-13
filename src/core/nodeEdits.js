@@ -12,7 +12,7 @@ import {
   localNodes, smoothNode, splitSegment, deleteNodes, breakAt, closeNodes, segmentPoint, isCurve, moveNodes,
   contourCount, flattenNodes,
 } from './pathNodes.js';
-import { editablePath, applyNodes, editNodes, activeContour } from './nodeCommands.js';
+import { editablePath, applyNodes, editNodes, activeContour, removeNodes } from './nodeCommands.js';
 
 const clone = (n) => ({ p: [...n.p], i: n.i ? [...n.i] : null, o: n.o ? [...n.o] : null, smooth: !!n.smooth });
 const segCount = (nodes, closed) => (closed ? nodes.length : nodes.length - 1);
@@ -273,16 +273,7 @@ export function runNodeAction(action, target, extra = {}) {
     }
     case 'delete': {
       if (isNode) {
-        const ks = targetNodes(target);
-        const min = closed ? 3 : 2;
-        if (n - ks.length < min) {
-          return contourCount(shape) > 1
-            ? 'An outline needs at least 3 nodes: right-click it and choose Delete this outline to remove all of it'
-            : `A ${closed ? 'closed shape' : 'line'} needs at least ${min} nodes`;
-        }
-        applyNodes(shape, deleteNodes(nodes, ks));
-        setState({ nodeSelection: [] });
-        return '';
+        return removeNodes(shape, targetNodes(target));
       }
       const k = target.k;
       if (closed) {

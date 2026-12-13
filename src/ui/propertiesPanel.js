@@ -8,7 +8,7 @@ import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import {
   unionSelected, differenceSelected, intersectionSelected, combineSelected, breakApartSelected,
-  canBreakApart, offsetSelected, alignSelected, distributeSelected, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
+  canBreakApart, offsetSelected, alignSelected, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
 } from '../core/shapeCommands.js';
 import { CIRCLE_LEVELS } from '../core/circles.js';
 import { setStatus } from './shell.js';
@@ -33,7 +33,7 @@ export function initPropertiesPanel(body, title) {
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
-      + `|snap${appState.snap.enabled}`;
+      + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`;
     if (sig !== signature || !body.contains(document.activeElement)) {
       signature = sig;
       body.replaceChildren();
@@ -464,11 +464,35 @@ export function initPropertiesPanel(body, title) {
   function renderAlign(shapes) {
     const units = new Set(shapes.map((s) => topGroupId(s) || s.id)).size;
     section(units === 1 ? 'Align to build plate' : 'Align');
-    const a = (label, edge, title) => cmdButton(label, title, () => alignSelected(edge));
+    if (units > 1) {
+      const sel = document.createElement('select');
+      for (const [v, t] of [['selection', 'Selection (box around all)'], ['key', 'Key object (stays put)'], ['plate', 'Build plate']]) {
+        sel.appendChild(Object.assign(document.createElement('option'), { value: v, textContent: t }));
+      }
+      sel.className = 'palette-select';
+      sel.value = appState.alignTo;
+      sel.title = 'What the items line up to. Key object: the item you clicked last stays where it is and the others line up to it.';
+      sel.addEventListener('change', () => setState({ alignTo: sel.value }));
+      const lab = document.createElement('label');
+      lab.className = 'field';
+      lab.append(Object.assign(document.createElement('span'), { textContent: 'Align to' }), sel);
+      row(lab);
+      if (appState.alignTo === 'key') {
+        const key = shapes.find((s) => s.id === appState.keyId);
+        const g = key && topGroupId(key);
+        const name = key ? (g && shapes.filter((s) => topGroupId(s) === g).length > 1 ? appState.doc.groups[g]?.name || key.name : key.name) : null;
+        const p = document.createElement('p');
+        p.className = 'hint small';
+        p.textContent = name ? `Key object: ${name} (marked KEY). Click another selected item to change it.` : 'Click one of the selected items to make it the key object.';
+        body.appendChild(p);
+      }
+    }
+    const a = (label, edge, keys) => cmdButton(label, `${ALIGN_EDGES[edge]} (${keys})`, () => alignSelected(edge));
     buttonGrid([
-      a('Left', 'left', 'Line up left edges'), a('Center', 'hcenter', 'Line up centers left to right'), a('Right', 'right', 'Line up right edges'),
-      a('Top', 'top', 'Line up top edges'), a('Middle', 'vcenter', 'Line up centers top to bottom'), a('Bottom', 'bottom', 'Line up bottom edges'),
+      a('Left', 'left', 'Alt+Left'), a('Center', 'hcenter', 'Alt+Page Down'), a('Right', 'right', 'Alt+Right'),
+      a('Top', 'top', 'Alt+Up'), a('Middle', 'vcenter', 'Alt+Page Up'), a('Bottom', 'bottom', 'Alt+Down'),
     ], 3);
+    buttonGrid([a('Both centers', 'centers', 'Alt+Home')], 1);
     if (units >= 3) {
       buttonGrid([
         cmdButton('Space across', 'Equal gaps left to right; the outer two stay put', () => distributeSelected('x')),
@@ -576,7 +600,7 @@ export function initPropertiesPanel(body, title) {
   subscribe((state, patch) => {
     if ('selection' in patch || 'docVersion' in patch || 'colorsVersion' in patch
       || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch
-      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch) {
+      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch || 'alignTo' in patch || 'keyId' in patch) {
       if ('selection' in patch || 'lockProportions' in patch || 'fontsVersion' in patch) signature = ''; // force rebuild
       render();
     }

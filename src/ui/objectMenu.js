@@ -1,6 +1,6 @@
 // Right-click menu for the selected shapes, shared by the 2D view and the Objects list.
 // Every item acts on the current selection (the caller selects what was clicked first).
-import { setState } from '../core/appState.js';
+import { appState, setState } from '../core/appState.js';
 import {
   selectedShapes, setSelection, withGroups, duplicateSelected, deleteSelected, reorderSelected,
   groupSelected, ungroupSelected, updateShapes,
@@ -8,6 +8,7 @@ import {
 import {
   canConvertToPath, convertToPath, convertSelectedToPath, canSimplify, simplifyShapes, SIMPLIFY_LEVELS,
 } from '../core/nodeCommands.js';
+import { selectionUnits, alignSelected, ALIGN_EDGES } from '../core/shapeCommands.js';
 import { showContextMenu } from './contextMenu.js';
 import { setStatus } from './shell.js';
 
@@ -54,6 +55,15 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
     title: 'Turn the selected shapes into editable paths',
     run: () => setStatus(convertSelectedToPath()),
   });
+  // Align: two or more items line up (to the selection, the key object or the plate, as set in
+  // the panel); a single item aligns to the build plate.
+  const unitCount = selectionUnits().length;
+  const toName = unitCount === 1 ? 'build plate' : { selection: 'selection', key: 'key object', plate: 'build plate' }[appState.alignTo];
+  items.push('sep', { heading: `Align to ${toName}` });
+  for (const [edge, keys] of [['left', 'Alt+Left'], ['hcenter', 'Alt+PgDn'], ['right', 'Alt+Right'], ['top', 'Alt+Up'],
+    ['vcenter', 'Alt+PgUp'], ['bottom', 'Alt+Down'], ['centers', 'Alt+Home']]) {
+    items.push({ label: `${ALIGN_EDGES[edge].replace('Align ', '').replace(/^./, (c) => c.toUpperCase())} (${keys})`, run: () => setStatus(alignSelected(edge)) });
+  }
   items.push('sep');
   if (groupOfOne && groupOfOne.length > 1) {
     items.push({ label: 'Select its whole group', run: () => setSelection(groupOfOne) });

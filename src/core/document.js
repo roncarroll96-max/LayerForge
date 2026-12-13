@@ -204,6 +204,11 @@ export function setSelection(ids) {
   setState({ selection: [...new Set(ids)] });
 }
 
+// The key object for aligning: the shape (with its group) the user clicked last.
+export function setKeyShape(id) {
+  if (appState.keyId !== id) setState({ keyId: id });
+}
+
 export function toggleInSelection(ids) {
   const list = Array.isArray(ids) ? ids : [ids];
   const sel = new Set(appState.selection);

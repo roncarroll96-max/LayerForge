@@ -4,7 +4,7 @@
 //   Shift = square / circle / 15° steps, Alt = ignore snapping while dragging.
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape,
+  addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape, setKeyShape,
   withGroups, beginGesture, endGesture, topGroupId, groupMembers,
 } from '../core/document.js';
 import {
@@ -158,6 +158,7 @@ export function createTools(view) {
       // Clicking a grouped shape on the canvas selects its whole group; clicking it again (without
       // dragging) selects just that shape, so the next drag moves only it.
       const unit = withGroups([shape.id]);
+      setKeyShape(shape.id);
       if (additive) { toggleInSelection(unit); return; }
       const wasSelected = appState.selection.includes(shape.id);
       if (!wasSelected) setSelection(unit);
@@ -226,12 +227,16 @@ export function createTools(view) {
   }
 
   function selectUp() {
-    // A plain click (no drag) on a shape inside a multi-selection selects just that shape.
+    // A plain click (no drag) on a shape inside a multi-selection selects just that shape, except
+    // when aligning to a key object: then it makes that item the key and keeps the selection.
     if (drag?.kind === 'move' && !drag.started) {
       const unit = withGroups([drag.clickedId]);
       const sel = appState.selection;
       const isUnit = sel.length === unit.length && unit.every((id) => sel.includes(id));
-      if (sel.length > unit.length) setSelection(unit);
+      if (sel.length > unit.length && drag.wasSelected && appState.alignTo === 'key') {
+        const g = topGroupId(getShape(drag.clickedId));
+        setStatus(`${g ? appState.doc.groups[g]?.name || 'That group' : getShape(drag.clickedId).name} is now the key object: the others line up to it`);
+      } else if (sel.length > unit.length) setSelection(unit);
       else if (isUnit && unit.length > 1 && drag.wasSelected) {
         setSelection([drag.clickedId]);
         setStatus(`Selected just ${getShape(drag.clickedId).name} (out of its group): drag to move it on its own`);
@@ -514,6 +519,7 @@ export function createTools(view) {
     if (appState.tool === 'node' && nodeTool.contextmenu(ev)) return true;
     if (appState.tool !== 'node' && appState.tool !== 'select') return false;
     const shape = shapeAt(ev.world);
+    if (shape) setKeyShape(shape.id);
     if (shape && !appState.selection.includes(shape.id)) {
       setSelection(appState.tool === 'node' ? [shape.id] : withGroups([shape.id]));
     }
@@ -573,6 +579,27 @@ export function createTools(view) {
         const [rx, ry] = view.toScreen(f.rot);
         ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2);
         ctx.fillStyle = ACCENT; ctx.fill();
+      }
+      // The key object, when the others line up to it: a solid box marked KEY.
+      if (appState.alignTo === 'key' && appState.keyId && appState.selection.includes(appState.keyId)) {
+        const key = getShape(appState.keyId);
+        const top = topGroupId(key);
+        const sel = selectedShapes();
+        const unit = sel.filter((s) => (topGroupId(s) || s.id) === (top || key.id));
+        if (unit.length < sel.length) {
+          const b = shapesBBox(unit);
+          const [x0, y0] = view.toScreen([b.minX, b.maxY]), [x1, y1] = view.toScreen([b.maxX, b.minY]);
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = ACCENT;
+          ctx.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6);
+          ctx.lineWidth = 1.5;
+          ctx.font = 'bold 10px sans-serif';
+          const w = ctx.measureText('KEY').width + 8;
+          ctx.fillStyle = ACCENT;
+          ctx.fillRect(x0 - 3, y0 - 17, w, 14);
+          ctx.fillStyle = '#15171c';
+          ctx.fillText('KEY', x0 + 1, y0 - 6);
+        }
       }
       if (drag?.kind === 'marquee') {
         // Red, solid: enclosing (dragging right). Green, dashed: crossing (dragging left).

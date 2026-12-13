@@ -228,7 +228,7 @@ export function offsetSelected(distance, corners, mode) {
 
 // ---------- align and distribute ----------
 // Grouped shapes move as one unit.
-function selectionUnits() {
+export function selectionUnits() {
   const units = new Map();
   for (const s of inStackOrder()) {
     const key = topGroupId(s) || s.id;
@@ -238,27 +238,52 @@ function selectionUnits() {
   return [...units.values()].map((shapes) => ({ ids: shapes.map((s) => s.id), box: shapesBBox(shapes) }));
 }
 
-// edge: left | hcenter | right | top | vcenter | bottom. One unit aligns to the build plate.
-export function alignSelected(edge) {
+export const ALIGN_EDGES = {
+  left: 'Align left edges', hcenter: 'Align centers left to right', right: 'Align right edges',
+  top: 'Align top edges', vcenter: 'Align centers top to bottom', bottom: 'Align bottom edges',
+  centers: 'Align both centers',
+};
+
+// The selected item (whole group or single shape) holding the key object, or null.
+export function keyUnit(units = selectionUnits()) {
+  return appState.keyId ? units.find((u) => u.ids.includes(appState.keyId)) || null : null;
+}
+
+// edge: left | hcenter | right | top | vcenter | bottom | centers. Grouped shapes move as one.
+// to: 'selection' (the box around everything selected), 'key' (the key object stays put and the
+// others line up to it) or 'plate'. A single item always aligns to the build plate.
+export function alignSelected(edge, to = appState.alignTo) {
   const units = selectionUnits();
   if (!units.length) return 'Select shapes first';
-  const target = units.length === 1
-    ? { minX: -appState.plate.width / 2, maxX: appState.plate.width / 2, minY: -appState.plate.depth / 2, maxY: appState.plate.depth / 2 }
-    : shapesBBox(selectedShapes());
+  if (units.length === 1) to = 'plate';
+  let target, fixed = null;
+  if (to === 'plate') {
+    target = { minX: -appState.plate.width / 2, maxX: appState.plate.width / 2, minY: -appState.plate.depth / 2, maxY: appState.plate.depth / 2 };
+  } else if (to === 'key') {
+    fixed = keyUnit(units);
+    if (!fixed) return 'Click the item the others should line up to (it becomes the key object), then align again';
+    target = fixed.box;
+  } else {
+    target = shapesBBox(selectedShapes());
+  }
   const moves = new Map();
   for (const u of units) {
+    if (u === fixed) continue;
     const b = u.box;
     let dx = 0, dy = 0;
     if (edge === 'left') dx = target.minX - b.minX;
     if (edge === 'right') dx = target.maxX - b.maxX;
-    if (edge === 'hcenter') dx = (target.minX + target.maxX) / 2 - (b.minX + b.maxX) / 2;
+    if (edge === 'hcenter' || edge === 'centers') dx = (target.minX + target.maxX) / 2 - (b.minX + b.maxX) / 2;
     if (edge === 'bottom') dy = target.minY - b.minY;
     if (edge === 'top') dy = target.maxY - b.maxY;
-    if (edge === 'vcenter') dy = (target.minY + target.maxY) / 2 - (b.minY + b.maxY) / 2;
+    if (edge === 'vcenter' || edge === 'centers') dy = (target.minY + target.maxY) / 2 - (b.minY + b.maxY) / 2;
     for (const id of u.ids) moves.set(id, [dx, dy]);
   }
-  updateShapes([...moves.keys()], (s) => { const [dx, dy] = moves.get(s.id); s.x += dx; s.y += dy; });
-  return units.length === 1 ? 'Aligned to the build plate' : `Aligned ${units.length} items`;
+  if (moves.size) updateShapes([...moves.keys()], (s) => { const [dx, dy] = moves.get(s.id); s.x += dx; s.y += dy; });
+  const what = ALIGN_EDGES[edge].replace('Align ', '').toLowerCase();
+  if (to === 'plate') return units.length === 1 ? `Aligned to the build plate (${what})` : `Aligned ${units.length} items to the build plate (${what})`;
+  if (to === 'key') return `Lined up ${units.length - 1} item(s) to the key object (${what})`;
+  return `Aligned ${units.length} items (${what})`;
 }
 
 // Equal gaps between items, keeping the outermost two in place. axis: 'x' | 'y'.

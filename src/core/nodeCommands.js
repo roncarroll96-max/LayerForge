@@ -1,7 +1,7 @@
 // Node editing commands for the selected path, plus Convert to path and Join lines.
 // The node tool keeps the selected node indices in appState.nodeSelection.
 import { appState, setState } from './appState.js';
-import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGesture, endGesture } from './document.js';
+import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGesture, endGesture, deleteSelected } from './document.js';
 import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
 import {
   localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, closeNodes, shapeToLocalNodes,
@@ -60,11 +60,30 @@ export function cornerSelectedNodes() {
 export function deleteSelectedNodes() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  return removeNodes(s, appState.nodeSelection);
+}
+
+// Deletes nodes ks of the active outline. When too few would be left for that outline to exist,
+// a shape with several outlines loses the whole outline (a hole or a piece), and deleting every
+// node of a single-outline shape deletes the shape.
+export function removeNodes(s, ks) {
   const nodes = editNodes(s);
-  const left = nodes.length - appState.nodeSelection.length;
-  const min = s.params.closed ? 3 : 2;
-  if (left < min) return `A ${s.params.closed ? 'closed shape' : 'line'} needs at least ${min} nodes`;
-  applyNodes(s, deleteNodes(nodes, appState.nodeSelection));
+  const left = nodes.length - new Set(ks).size;
+  const closed = !!s.params.closed;
+  const min = closed ? 3 : 2;
+  if (left < min) {
+    if (contourCount(s) > 1) {
+      deleteActiveContour();
+      return 'Removed that whole outline (Ctrl+Z to undo)';
+    }
+    if (left <= 0) {
+      const name = s.name;
+      deleteSelected();
+      return `Deleted ${name} (Ctrl+Z to undo)`;
+    }
+    return `A ${closed ? 'closed shape' : 'line'} needs at least ${min} nodes: select them all (Ctrl+A) and press Delete to remove the whole shape`;
+  }
+  applyNodes(s, deleteNodes(nodes, ks));
   setState({ nodeSelection: [] });
   return '';
 }

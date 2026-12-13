@@ -4,7 +4,7 @@ import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
   undo, redo, groupSelected, ungroupSelected,
 } from '../core/document.js';
-import { combineSelected, breakApartSelected } from '../core/shapeCommands.js';
+import { combineSelected, breakApartSelected, alignSelected } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
 import { isTyping } from '../view2d/canvas2d.js';
@@ -32,6 +32,14 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? ungroupSelected() : groupSelected(); return; }
     if (ctrl) return;
+
+    // Alt+arrows / Home / Page Up / Page Down: align the selection.
+    const ALIGN_KEYS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom', Home: 'centers', PageDown: 'hcenter', PageUp: 'vcenter' };
+    if (e.altKey && !e.shiftKey && ALIGN_KEYS[e.key]) {
+      e.preventDefault();
+      if (appState.selection.length) setStatus(alignSelected(ALIGN_KEYS[e.key]));
+      return;
+    }
 
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
     if (e.key === 'PageUp') { e.preventDefault(); reorderSelected(1); return; }

@@ -4,7 +4,7 @@
 import { appState, subscribe } from '../core/appState.js';
 import {
   setSelection, toggleInSelection, updateShapes, reorderSelected, duplicateSelected, deleteSelected,
-  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc, groupChain,
+  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc, groupChain, setKeyShape,
 } from '../core/document.js';
 import { colorHex } from '../core/colors.js';
 import { showObjectMenu } from './objectMenu.js';
@@ -87,6 +87,7 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.append(dot, label, eye);
     rowEl.addEventListener('click', (e) => {
       if (renaming) return;
+      setKeyShape(s.id);
       if (e.shiftKey || e.ctrlKey) toggleInSelection(s.id);
       else setSelection([s.id]);
     });
@@ -94,6 +95,7 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (renaming) return;
+      setKeyShape(s.id);
       if (!appState.selection.includes(s.id)) setSelection([s.id]);
       showObjectMenu(e.clientX, e.clientY, { onRename: () => { renaming = s.id; render(); } });
     });
@@ -119,6 +121,7 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.append(icon, label, eye);
     rowEl.addEventListener('click', (e) => {
       if (renaming) return;
+      if (members.length) setKeyShape(members[0]);
       if (e.shiftKey || e.ctrlKey) toggleInSelection(members);
       else setSelection(members);
     });
@@ -126,6 +129,7 @@ export function initObjectsPanel(list, toolbar) {
     rowEl.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (renaming) return;
+      if (members.length) setKeyShape(members[0]);
       if (!members.every((id) => appState.selection.includes(id))) setSelection(members);
       showObjectMenu(e.clientX, e.clientY, { heading: `${g.name} (${members.length} shapes)`, onRename: () => { renaming = `group:${groupId}`; render(); } });
     });
