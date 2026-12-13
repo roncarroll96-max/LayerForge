@@ -1,12 +1,14 @@
 // LayerForge project files (.lfp): plain JSON, so they're easy to back up, share and inspect.
 // Version 2 (0.3) adds heights, stacking and groups; version 1 files open with default heights.
+// Version 3 (0.7) adds layers; older files get layers built from their shapes' heights.
 import { appState, blankDocument } from '../core/appState.js';
 import { colorsToEmbed } from '../core/colors.js';
 import { DEFAULT_BASE_THICKNESS, pruneGroups } from '../core/document.js';
 import { meshesForDoc, loadMeshes } from '../core/meshStore.js';
+import { layersFromHeights, LAYER_THICKNESS } from '../core/layers.js';
 
 export const FORMAT = 'layerforge-project';
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 const SHAPE_TYPES = new Set(['rect', 'ellipse', 'polygon', 'star', 'path', 'region', 'text', 'mesh']);
 const isRing = (r) => Array.isArray(r) && r.length >= 3 && r.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
 const pt = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
@@ -33,12 +35,15 @@ export function serializeProject(doc) {
     plate: appState.plate,
     colors: colorsToEmbed(doc),
     groups: doc.groups,
+    layers: doc.layers.map(({ id, name, thickness, visible, locked, inlay }) => ({ id, name, thickness, visible, locked, inlay })),
+    activeLayerId: doc.activeLayerId,
+    faceDown: !!doc.faceDown,
     shapes: doc.shapes,
     meshes: meshesForDoc(doc),
   }, null, 2);
 }
 
-// Returns { doc, plate, skipped } or throws an Error with a message suitable for the user.
+// Returns { doc, plate, skipped, layersMade } or throws an Error with a message suitable for the user.
 export function parseProject(text, fileName = 'Untitled') {
   let data;
   try {
@@ -82,6 +87,8 @@ export function parseProject(text, fileName = 'Untitled') {
       z: num(s.z, 0),
       thickness: num(s.thickness, DEFAULT_BASE_THICKNESS),
       restsOn: s.restsOn ? String(s.restsOn) : null,
+      layerId: s.layerId ? String(s.layerId) : null,
+      ownThickness: Number.isFinite(s.ownThickness) && s.ownThickness > 0 ? s.ownThickness : null,
       groupId: s.groupId && groups[s.groupId] ? String(s.groupId) : null,
       params: s.params && typeof s.params === 'object' ? s.params : {},
     });
@@ -93,11 +100,25 @@ export function parseProject(text, fileName = 'Untitled') {
   const doc = blankDocument();
   doc.name = fileName.replace(/\.lfp$/i, '');
   doc.shapes = shapes;
+  // Layers: as saved, or (older projects) built from the shapes' heights, which keeps them all.
+  let layersMade = 0;
+  const savedLayers = Array.isArray(data.layers) ? data.layers.filter((l) => l && l.id).map((l) => ({
+    id: String(l.id), name: String(l.name || 'Layer'), thickness: num(l.thickness, LAYER_THICKNESS),
+    visible: l.visible !== false, locked: !!l.locked, inlay: !!l.inlay,
+  })) : [];
+  if (savedLayers.length) {
+    doc.layers = savedLayers;
+    doc.activeLayerId = data.activeLayerId ? String(data.activeLayerId) : null;
+    doc.faceDown = !!data.faceDown;
+  } else if (shapes.length) {
+    doc.layers = layersFromHeights(shapes);
+    layersMade = doc.layers.length;
+  }
   doc.groups = groups;
   pruneGroups(doc); // nested groups: cut loops and links to missing groups
   doc.embeddedColors = data.colors && typeof data.colors === 'object' ? data.colors : {};
   const plate = data.plate && Number.isFinite(data.plate.width) && Number.isFinite(data.plate.depth)
     ? { width: data.plate.width, depth: data.plate.depth }
     : null;
-  return { doc, plate, skipped };
+  return { doc, plate, skipped, layersMade };
 }

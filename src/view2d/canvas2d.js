@@ -2,6 +2,7 @@
 import { appState, subscribe } from '../core/appState.js';
 import { worldRings, worldPieces, isClosed, hasPieces } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
+import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
 import { createLogger } from '../core/log.js';
 
@@ -138,7 +139,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
   subscribe((state, patch) => {
     if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch
-      || 'alignTo' in patch || 'keyId' in patch || 'booleanPreview' in patch) requestRender();
+      || 'alignTo' in patch || 'keyId' in patch || 'booleanPreview' in patch || 'soloLayerId' in patch || 'dimOtherLayers' in patch) requestRender();
     if ('plate' in patch) fitPlate();
     if ('mode' in patch && state.mode === 'design2d') requestRender();
   });
@@ -161,6 +162,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     drawShapes();
     tools.drawOverlay(ctx);
     drawRulers();
+    if (appState.doc.faceDown) drawBadge('FACE-DOWN: 3D and export are flipped and mirrored');
   }
 
   function drawPlate() {
@@ -211,9 +213,10 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     const sel = new Set(appState.selection);
     const preview = appState.booleanPreview; // Boolean Assistant: the shapes it would replace fade
     const replaced = new Set(preview?.ids || []);
+    const dim = appState.dimOtherLayers ? appState.doc.activeLayerId : null; // fade other layers
     for (const shape of appState.doc.shapes) {
-      if (!shape.visible) continue;
-      ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : 1;
+      if (!isShown(shape)) continue;
+      ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : dim && shape.layerId !== dim ? 0.25 : 1;
       const hex = colorHex(shape.colorId);
       if (hasPieces(shape)) {
         // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
@@ -253,11 +256,27 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.strokeStyle = '#f08a24';
     ctx.lineWidth = 1.5;
     for (const shape of appState.doc.shapes) {
-      if (!shape.visible || !sel.has(shape.id)) continue;
+      if (!isShown(shape) || !sel.has(shape.id)) continue;
       tracePath(shape);
       ctx.stroke();
     }
     ctx.setLineDash([]);
+  }
+
+  // A note in the top-right corner of the view.
+  function drawBadge(text) {
+    ctx.font = '600 11px Segoe UI, sans-serif';
+    const w = ctx.measureText(text).width + 16;
+    const x = size.w - w - 10, y = RULER + 8;
+    ctx.fillStyle = 'rgba(46, 196, 182, 0.18)';
+    ctx.strokeStyle = '#2ec4b6';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, 22, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#7fe3d8';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 8, y + 11);
   }
 
   // The result the Boolean Assistant would make, in its color with a bright outline.

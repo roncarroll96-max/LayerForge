@@ -131,17 +131,20 @@ function exportMesh(shape) {
 // ---------- imported meshes ----------
 const meshStore = new Map(); // meshId -> { positions, triangles } (local: centred, bottom at 0)
 
-// Local mesh -> world: stretch to the shape's box and height, turn, move.
+// Local mesh -> world: stretch to the shape's box and height, turn, move. A face-down model
+// (`flip`, with x and rotation already mirrored) is turned over: local x and height run backwards,
+// which is a half turn, so the triangles keep facing out.
 function placeMesh(s, local) {
   const nat = s.params.natural;
   const kx = s.width / nat.w, ky = s.height / nat.h, kz = s.thickness / nat.d;
   const a = (s.rotation || 0) * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
   const out = new Float32Array(local.length);
+  const fx = s.flip ? -1 : 1;
   for (let i = 0; i < local.length; i += 3) {
-    const x = local[i] * kx, y = local[i + 1] * ky;
+    const x = fx * local[i] * kx, y = local[i + 1] * ky;
     out[i] = s.x + x * c - y * sn;
     out[i + 1] = s.y + x * sn + y * c;
-    out[i + 2] = s.z + local[i + 2] * kz;
+    out[i + 2] = s.flip ? s.z + s.thickness - local[i + 2] * kz : s.z + local[i + 2] * kz;
   }
   // A mirrored stretch (negative size) would turn the mesh inside out.
   return out;
@@ -228,10 +231,11 @@ function prismMesh(pieces, z0, z1) {
 
 const samePieces = (a, b) => piecesArea(subtractPieces(a, b)) + piecesArea(subtractPieces(b, a)) < 1e-6;
 
-// items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, positions, triangles }].
+// items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, layerId, positions, triangles }]
+// (kept apart per layer, so the exploded view can lift each layer).
 function bandMeshes(items) {
   const zs = [...new Set(items.flatMap((it) => [it.z0, it.z1]).map((z) => Math.round(z / EPS) * EPS))].sort((x, y) => x - y);
-  const perColor = new Map(); // colorId -> [{ z0, z1, pieces }] (consecutive identical bands merged)
+  const perColor = new Map(); // `colorId|layerId` -> [{ z0, z1, pieces }] (consecutive identical bands merged)
   for (let k = 0; k + 1 < zs.length; k++) {
     const za = zs[k], zb = zs[k + 1];
     if (zb - za <= EPS) continue;
@@ -242,21 +246,25 @@ function bandMeshes(items) {
     for (let i = active.length - 1; i >= 0; i--) {
       const it = active[i];
       const v = above.length ? subtractPieces(it.pieces, above) : it.pieces;
-      if (v.length) vis.set(it.s.colorId, [...(vis.get(it.s.colorId) || []), ...v]);
+      const key = `${it.s.colorId}|${it.s.layerId ?? ''}`;
+      if (v.length) vis.set(key, [...(vis.get(key) || []), ...v]);
       above = above.length ? mergePieces(above, it.pieces) : it.pieces;
     }
-    for (const [colorId, list] of vis) {
+    for (const [key, list] of vis) {
       const region = mergePieces(list);
       if (!region.length) continue;
-      const slabs = perColor.get(colorId) || [];
+      const slabs = perColor.get(key) || [];
       const last = slabs[slabs.length - 1];
       if (last && Math.abs(last.z1 - za) <= EPS && samePieces(last.pieces, region)) last.z1 = zb;
       else slabs.push({ z0: za, z1: zb, pieces: region });
-      perColor.set(colorId, slabs);
+      perColor.set(key, slabs);
     }
   }
   const out = [];
-  for (const [colorId, slabs] of perColor) for (const sl of slabs) out.push({ colorId, ...prismMesh(sl.pieces, sl.z0, sl.z1) });
+  for (const [key, slabs] of perColor) {
+    const [colorId, layerId] = key.split('|');
+    for (const sl of slabs) out.push({ colorId, layerId: layerId || null, ...prismMesh(sl.pieces, sl.z0, sl.z1) });
+  }
   return out;
 }
 
@@ -303,7 +311,7 @@ function buildModel(shapes, quality) {
     if (it.overlap) continue;
     try {
       const solid = shapeDrawing(it.s).sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
-      outputs.push({ colorId: it.s.colorId, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
+      outputs.push({ colorId: it.s.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
       exact++;
     } catch (err) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
@@ -322,14 +330,14 @@ function buildModel(shapes, quality) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
     }
   }
-  for (const m of bandMeshes(banded)) outputs.push({ colorId: m.colorId, mesh: { positions: m.positions, triangles: m.triangles } });
+  for (const m of bandMeshes(banded)) outputs.push({ colorId: m.colorId, layerId: m.layerId, mesh: { positions: m.positions, triangles: m.triangles } });
   const tBands = performance.now();
 
   // Imported meshes are added as they are; they aren't trimmed against other colors yet.
   for (const mi of meshItems) {
     const other = [...items, ...meshItems].find((o) => o !== mi && o.s.colorId !== mi.s.colorId && overlaps(o, mi) && areasOverlap(mi.s, o.s));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
-    outputs.push({ colorId: mi.s.colorId, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
+    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
   }
 
   // Export: one mesh per color (3MF part). Preview: one flat-shaded part per output.
@@ -342,7 +350,7 @@ function buildModel(shapes, quality) {
       if (part) Object.assign(part, appendMesh(part, o.mesh));
       else parts.push({ colorId: o.colorId, positions: o.mesh.positions, triangles: o.mesh.triangles });
     } else {
-      parts.push({ colorId: o.colorId, ...(o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles)) });
+      parts.push({ colorId: o.colorId, layerId: o.layerId, ...(o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles)) });
     }
   }
   const colors = new Set(parts.map((p) => p.colorId)).size;

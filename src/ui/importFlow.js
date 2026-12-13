@@ -61,7 +61,8 @@ export function initImport({ setStatus }) {
       }
       if (!added.length) return setStatus(`${name}: nothing could be imported`, true);
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
-      setStatus(`Imported ${name}: ${added.length} shape(s) · ${secs} s${extra ? ` · ${extra}` : ''}`, false);
+      const notes = [added.layerNote, extra].filter(Boolean).join(' · ');
+      setStatus(`Imported ${name}: ${added.length} shape(s) · ${secs} s${notes ? ` · ${notes}` : ''}`, false);
       if (extra) log.warn(extra);
     } catch (err) {
       log.error(`import of ${name} failed`, err);

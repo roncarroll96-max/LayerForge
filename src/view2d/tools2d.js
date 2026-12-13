@@ -17,6 +17,7 @@ import { canConvertToPath, convertToPath } from '../core/nodeCommands.js';
 import { showObjectMenu } from '../ui/objectMenu.js';
 import { createText, focusTextEditor } from '../text/textCommands.js';
 import { createLogger } from '../core/log.js';
+import { isShown, isLocked } from '../core/layers.js';
 
 const log = createLogger('tools2d');
 
@@ -84,7 +85,7 @@ export function createTools(view) {
 
   // ---------- selection frame and handles ----------
   function selectionFrame() {
-    const shapes = selectedShapes().filter((s) => s.visible);
+    const shapes = selectedShapes().filter((s) => isShown(s));
     if (!shapes.length) return null;
     const handles = [];
     if (shapes.length === 1) {
@@ -123,7 +124,7 @@ export function createTools(view) {
     const tol = 4 / view.scale;
     const shapes = appState.doc.shapes;
     for (let i = shapes.length - 1; i >= 0; i--) {
-      if (shapes[i].visible && hitTest(shapes[i], world, tol)) return shapes[i];
+      if (isShown(shapes[i]) && !isLocked(shapes[i]) && hitTest(shapes[i], world, tol)) return shapes[i];
     }
     return null;
   }
@@ -249,7 +250,7 @@ export function createTools(view) {
       if (screenDist(drag.a, drag.b) > DRAG_START_PX) {
         const box = { minX, minY, maxX, maxY };
         const crossing = drag.b[0] < drag.a[0];
-        const hit = new Set(appState.doc.shapes.filter((s) => s.visible && (crossing ? boxTouches(box, s) : boxEncloses(box, s))).map((s) => s.id));
+        const hit = new Set(appState.doc.shapes.filter((s) => isShown(s) && !isLocked(s) && (crossing ? boxTouches(box, s) : boxEncloses(box, s))).map((s) => s.id));
         // A group counts as one object: an enclosing box must hold all of it, a crossing box
         // only has to touch part of it.
         const picked = [];
@@ -260,7 +261,7 @@ export function createTools(view) {
           if (seen.has(top)) continue;
           seen.add(top);
           const members = groupMembers(top);
-          if (crossing || members.every((m) => hit.has(m) || !getShape(m).visible)) picked.push(...members);
+          if (crossing || members.every((m) => hit.has(m) || !isShown(getShape(m)) || isLocked(getShape(m)))) picked.push(...members);
         }
         setSelection([...drag.base, ...picked]);
       }

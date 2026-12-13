@@ -31,6 +31,7 @@ export function createViewport(container, plate) {
   scene.add(makeAxes(30));
   let currentPlate = plate;
   let xray = false;
+  let lifts = new Map(); // exploded view: layerId -> mm to lift
 
   const partsGroup = new THREE.Group();
   scene.add(partsGroup);
@@ -69,7 +70,10 @@ export function createViewport(container, plate) {
       const color = colorLookup(p.colorId) || '#cccccc';
       const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05 });
       applyXray(mat);
-      partsGroup.add(new THREE.Mesh(g, mat));
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.userData.layerId = p.layerId ?? null;
+      mesh.position.z = lifts.get(mesh.userData.layerId) || 0;
+      partsGroup.add(mesh);
     }
     log.info(`showing ${parts.length} part(s)`);
     requestRender();
@@ -85,6 +89,13 @@ export function createViewport(container, plate) {
   function setXray(on) {
     xray = on;
     for (const child of partsGroup.children) applyXray(child.material);
+    requestRender();
+  }
+
+  // Exploded view: lift each layer's parts (an empty map puts everything back).
+  function setLift(map) {
+    lifts = map;
+    for (const child of partsGroup.children) child.position.z = lifts.get(child.userData.layerId) || 0;
     requestRender();
   }
 
@@ -116,7 +127,7 @@ export function createViewport(container, plate) {
   }
 
   requestRender();
-  return { setParts, requestRender, setXray, setPlate, setView };
+  return { setParts, requestRender, setXray, setLift, setPlate, setView };
 }
 
 function makeBuildPlate({ width, depth }) {

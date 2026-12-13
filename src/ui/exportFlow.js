@@ -10,11 +10,12 @@ const log = createLogger('export');
 const canPick = typeof window.showSaveFilePicker === 'function';
 
 export async function export3MF({ setStatus }) {
-  const shapes = modelShapes();
+  const shapes = modelShapes({ forExport: true });
   if (!shapes.length) {
-    alert('There is nothing to export yet: draw a shape, or show hidden shapes.');
+    alert('There is nothing to export yet: draw a shape, or show hidden shapes and layers.');
     return;
   }
+  const hiddenLayers = appState.doc.layers.filter((l) => !l.visible && appState.doc.shapes.some((s) => s.layerId === l.id));
   const fileName = `${appState.doc.name || 'Untitled'}.3mf`;
 
   // Ask where to save first, while the click still counts as a user action for the browser.
@@ -91,7 +92,9 @@ export async function export3MF({ setStatus }) {
 
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
   const savedName = handle?.name || fileName;
-  setStatus(`Exported ${savedName} · ${named.length} filament color(s) · ${result.stats.triangles.toLocaleString()} triangles · ${secs} s`);
+  const left = hiddenLayers.length ? ` · left out hidden layer(s): ${hiddenLayers.map((l) => l.name).join(', ')}` : '';
+  const flip = appState.doc.faceDown ? ' · face-down (flipped and mirrored)' : '';
+  setStatus(`Exported ${savedName} · ${named.length} filament color(s) · ${result.stats.triangles.toLocaleString()} triangles · ${secs} s${flip}${left}`);
   log.info(`exported ${savedName}`, result.stats);
   return { bytes, parts: named, stats: result.stats };
 }

@@ -12,6 +12,7 @@ import { selectionUnits, alignSelected, ALIGN_EDGES } from '../core/shapeCommand
 import { showContextMenu } from './contextMenu.js';
 import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommands.js';
 import { runBoolean } from './booleanTools.js';
+import { moveShapesToLayer } from '../core/layers.js';
 import { setStatus } from './shell.js';
 
 // options.onRename: shown as "Rename" (the Objects list renames in place); options.heading
@@ -74,6 +75,16 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
       const info = BOOLEAN_OPS[op];
       const reason = booleanReason(op, units);
       items.push({ label: `${info.label}${op === 'assistant' ? '…' : ''} (${info.keys})`, disabled: !!reason, title: reason || info.title, run: () => runBoolean(op) });
+    }
+  }
+  // Move to another layer (top layer first, like the Objects list).
+  const layers = appState.doc.layers;
+  if (layers.length > 1) {
+    items.push('sep', { heading: 'Move to layer' });
+    const onlyLayer = shapes.every((s) => s.layerId === shapes[0].layerId) ? shapes[0].layerId : null;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const L = layers[i];
+      items.push({ label: `${L.name}${L.id === onlyLayer ? ' (here now)' : ''}`, disabled: L.id === onlyLayer, run: () => setStatus(moveShapesToLayer(shapes.map((s) => s.id), L.id)) });
     }
   }
   items.push('sep');

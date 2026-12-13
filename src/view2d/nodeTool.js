@@ -13,6 +13,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { setSelection, beginGesture, endGesture } from '../core/document.js';
 import { toWorld, toLocal, hitTest, DEG } from '../core/geometry.js';
 import { setStatus } from '../ui/shell.js';
+import { isShown, isLocked } from '../core/layers.js';
 import { localNodes, flattenNodes, nearestOnPath, moveNodes, moveHandle, segmentPoint, isCurve, contourCount } from '../core/pathNodes.js';
 import { NODE_ACTIONS, runNodeAction, actionsFor } from '../core/nodeEdits.js';
 import { showContextMenu } from '../ui/contextMenu.js';
@@ -76,7 +77,7 @@ export function createNodeTool(view) {
   function shapeAt(world) {
     const shapes = appState.doc.shapes;
     for (let i = shapes.length - 1; i >= 0; i--) {
-      if (shapes[i].visible && hitTest(shapes[i], world, tol())) return shapes[i];
+      if (isShown(shapes[i]) && !isLocked(shapes[i]) && hitTest(shapes[i], world, tol())) return shapes[i];
     }
     return null;
   }

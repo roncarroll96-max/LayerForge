@@ -6,6 +6,10 @@ export function blankDocument() {
   return {
     name: 'Untitled',
     shapes: [],          // bottom-most first
+    // One slab of the print per layer, bottom first (see core/layers.js).
+    layers: [{ id: `L${Date.now().toString(36)}`, name: 'Layer 1', thickness: 2, visible: true, locked: false, inlay: false }],
+    activeLayerId: null, // where new shapes go (null: the top layer)
+    faceDown: false,     // print upside down: the 3D view and 3MF flip and mirror the design
     groups: {},          // groupId -> { name, parentId } (groups can sit inside groups)
     embeddedColors: {},  // custom colors carried inside an opened project file
     fileHandle: null,    // where Save writes (File System Access API), if known
@@ -34,6 +38,9 @@ export const appState = {
   offset: { distance: 2, corners: 'round' },  // last used Offset settings
   circleLevel: 'near',     // Circles tools: how far from round still counts
   alignTo: 'selection', // align target for 2+ items: selection | key | plate
+  soloLayerId: null,      // show only this layer (a way of looking; not saved, not used by export)
+  dimOtherLayers: false,  // 2D view: fade shapes that aren't on the active layer
+  exploded: { on: false, gap: 10 }, // 3D view: layers pulled apart by `gap` mm (preview only)
   booleanOp: 'assistant', // what the stacked Boolean button does on a plain click
   booleanPreview: null, // Boolean Assistant: { pieces, colorId, ids } drawn over the 2D view
   keyId: null,          // the key object (last clicked shape); with alignTo 'key' the others line up to it

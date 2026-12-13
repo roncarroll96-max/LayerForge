@@ -59,11 +59,11 @@ export function initFileMenu({ setStatus, onImport }) {
 
   function loadText(text, fileName, handle) {
     try {
-      const { doc, plate, skipped } = parseProject(text, fileName);
+      const { doc, plate, skipped, layersMade } = parseProject(text, fileName);
       doc.fileHandle = handle;
       if (plate) setState({ plate });
       replaceDocument(doc);
-      setStatus(`Opened ${fileName}${skipped.length ? ` · skipped ${skipped.length} unreadable shape(s)` : ''}`);
+      setStatus(`Opened ${fileName}${layersMade ? ` · sorted its shapes into ${layersMade} layer(s) by height` : ''}${skipped.length ? ` · skipped ${skipped.length} unreadable shape(s)` : ''}`);
       if (skipped.length) log.warn('skipped shapes', skipped);
     } catch (err) {
       fail(err.message, err);

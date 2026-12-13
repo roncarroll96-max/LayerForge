@@ -2,18 +2,43 @@
 // while the 3D tab is open, and never runs two builds at once.
 import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
+import { isShown, isExported, layerShown } from '../core/layers.js';
+import { shapePieces } from '../core/shapeOps.js';
+import { regionFromWorldPieces } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('model');
 
-// Visible shapes, bottom of the stack first, with their resolved base heights.
-export function modelShapes() {
+// Shapes for the 3D build, bottom of the stack first, with their resolved base heights. The
+// preview follows what's shown (solo included); the export takes every visible layer. Face-down
+// turns the whole print over: heights flip and the design is mirrored left to right.
+export function modelShapes({ forExport = false } = {}) {
   const heights = resolveHeights();
-  return appState.doc.shapes
-    .filter((s) => s.visible)
+  const shapes = appState.doc.shapes
+    .filter((s) => (forExport ? isExported(s) : isShown(s)))
     .map((s) => ({ ...structuredClone(s), z: heights.get(s.id) ?? 0 }));
+  if (!appState.doc.faceDown) return shapes;
+  const total = Math.max(0, ...shapes.map((s) => s.z + s.thickness));
+  return shapes.map((s) => faceDown(s, total));
+}
+
+function faceDown(s, total) {
+  const z = total - (s.z + s.thickness);
+  if (s.type === 'rect' || s.type === 'ellipse') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0) };
+  if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
+  const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();
+  const pieces = shapePieces(s).map((pc) => ({ outer: mirror(pc.outer), holes: pc.holes.map(mirror) }));
+  return { ...s, ...regionFromWorldPieces(pieces), type: 'region', z };
+}
+
+// Exploded view: how far each layer lifts, by layer id. Shown layers keep their order (turned
+// over for face-down) and each lifts `gap` mm more than the one under it.
+export function explodeOffsets(gap) {
+  const shown = appState.doc.layers.filter(layerShown);
+  const order = appState.doc.faceDown ? shown.slice().reverse() : shown;
+  return new Map(order.map((l, i) => [l.id, i * gap]));
 }
 
 export function createPreviewBuilder({ viewport, onResult, onError }) {
@@ -52,7 +77,7 @@ export function createPreviewBuilder({ viewport, onResult, onError }) {
   subscribe((state, patch) => {
     if (state.mode !== 'view3d') return;
     if ('mode' in patch && builtVersion !== state.docVersion) schedule(0);
-    else if ('docVersion' in patch || 'colorsVersion' in patch) schedule();
+    else if ('docVersion' in patch || 'colorsVersion' in patch || 'soloLayerId' in patch) schedule();
   });
 
   return { rebuild: () => schedule(0) };

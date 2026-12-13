@@ -7,6 +7,7 @@
 // sense). Positions along a path are written P = k + t: segment k (node k to node k+1), t in 0..1.
 import { appState, setState } from './appState.js';
 import { replaceShapes, newId, setSelection } from './document.js';
+import { isShown } from './layers.js';
 import { toWorld, toLocal, worldRings, isClosed, pathFromWorldNodes, pathPatchFromLocalNodes } from './geometry.js';
 import {
   localNodes, smoothNode, splitSegment, deleteNodes, breakAt, closeNodes, segmentPoint, isCurve, moveNodes,
@@ -96,7 +97,9 @@ function lineShapes(shape, lists, strokeWidth, keepName) {
     visible: shape.visible,
     z: shape.z || 0,
     thickness: shape.thickness,
-    restsOn: shape.restsOn,
+    restsOn: null,
+    layerId: shape.layerId,
+    ownThickness: shape.ownThickness ?? null,
     groupId: shape.groupId || null,
     rotation: 0,
     ...pathFromWorldNodes(nodes.map((n) => ({
@@ -163,7 +166,7 @@ function segHit(p, p2, q, q2) {
 function boundaries(excludeId) {
   const out = [];
   for (const s of appState.doc.shapes) {
-    if (!s.visible || s.id === excludeId) continue;
+    if (!isShown(s) || s.id === excludeId) continue;
     const closed = isClosed(s);
     for (const ring of worldRings(s)) if (ring.length >= 2) out.push(closed ? [...ring, ring[0]] : ring);
   }

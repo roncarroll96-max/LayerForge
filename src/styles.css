@@ -378,3 +378,21 @@ body.drop-hot::after {
 .mini-btn.primary:disabled { opacity: 0.45; }
 .mini-btn.primary:not(:disabled):hover { background: var(--accent-2); }
 .mini-btn.unavailable { opacity: 0.45; }
+#explodeGap { width: 90px; accent-color: var(--accent); }
+#explodeGap:disabled { opacity: 0.4; }
+.explode-gap { font-size: 12px; color: var(--text-dim); min-width: 38px; }
+
+/* ---------- Layers in the Objects list ---------- */
+.layer-row { margin-top: 4px; background: rgba(255, 255, 255, 0.03); border: 1px solid transparent; gap: 4px; }
+.layer-row .obj-name { font-weight: 600; }
+.layer-row.active-layer { border-color: rgba(240, 138, 36, 0.55); background: rgba(240, 138, 36, 0.08); }
+.layer-row.active-layer .obj-name { color: var(--accent-2); }
+.layer-row.locked .obj-name { font-style: italic; }
+.layer-info { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.fold-btn { background: transparent; border: 0; color: var(--text-dim); width: 14px; padding: 0; font-size: 11px; }
+.eye-btn.lock-btn.on, .eye-btn.solo-btn.on { color: var(--accent-2); }
+.eye-btn .fill { fill: currentColor; }
+.obj-row.drop-target { box-shadow: inset 0 0 0 1px #2ec4b6; background: rgba(46, 196, 182, 0.1); }
+.layer-empty { padding: 3px 6px 3px 28px; font-size: 11px; color: var(--text-dim); font-style: italic; }
+.own-thick, .span-mark { font-size: 10px; color: var(--text-dim); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; white-space: nowrap; }
+.layers-note { margin: 10px 6px; font-size: 12px; }

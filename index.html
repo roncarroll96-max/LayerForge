@@ -65,6 +65,9 @@
           <button type="button" class="mini-btn" data-view3d="front" title="Look from the front">Front</button>
           <button type="button" class="mini-btn" data-view3d="right" title="Look from the right side">Side</button>
           <label class="mini-check" title="See through the parts to check hidden layers"><input type="checkbox" id="xrayToggle"> X-ray</label>
+          <label class="mini-check" title="Pull the layers apart to see how they fit together (only a view: the export is not changed)"><input type="checkbox" id="explodeToggle"> Exploded</label>
+          <input type="range" id="explodeGap" min="0" max="30" step="1" value="10" title="Gap between layers in the exploded view" aria-label="Exploded gap" disabled>
+          <span class="explode-gap" id="explodeGapLabel">10 mm</span>
         </div>
       </section>
     </main>
@@ -77,7 +80,7 @@
       <div class="side-section" data-for="view3d">
         <div class="panel-header">3D preview</div>
         <div class="panel-body">
-          <p class="hint">Your design in 3D. Each shape stands at its height and thickness; where colors overlap at the same height, the shape higher in the stack wins. Imported models (STL/3MF) are placed as they are. Drag to orbit, scroll to zoom.</p>
+          <p class="hint">Your design in 3D. Each layer is one slab of the print, stacked bottom to top; where colors overlap at the same height, the shape higher in the list wins. Exploded pulls the layers apart to show how they fit. Imported models (STL/3MF) are placed as they are. Drag to orbit, scroll to zoom.</p>
           <dl class="stats" id="previewStats"></dl>
           <div id="previewProblems"></div>
           <button type="button" class="action-btn primary wide" id="btnExport2">Export 3MF</button>

@@ -15,7 +15,7 @@ import { initFileMenu } from './ui/fileMenu.js';
 import { initKeyboard } from './ui/keyboard.js';
 import { initImport } from './ui/importFlow.js';
 import { export3MF } from './ui/exportFlow.js';
-import { createPreviewBuilder } from './cad/modelBuilder.js';
+import { createPreviewBuilder, explodeOffsets } from './cad/modelBuilder.js';
 import { cad } from './cad/cadClient.js';
 import { restoreInstalledFonts } from './text/fonts.js';
 
@@ -40,6 +40,19 @@ restoreInstalledFonts(); // no prompt: only if permission was given before
 const viewport = createViewport(document.getElementById('viewport3d'), appState.plate);
 for (const b of document.querySelectorAll('[data-view3d]')) b.addEventListener('click', () => viewport.setView(b.dataset.view3d));
 document.getElementById('xrayToggle').addEventListener('change', (e) => viewport.setXray(e.target.checked));
+// Exploded view: layers lift apart by the gap (a view only; the export never changes).
+const explodeToggle = document.getElementById('explodeToggle');
+const explodeGap = document.getElementById('explodeGap');
+const explodeLabel = document.getElementById('explodeGapLabel');
+function applyExplode() {
+  const { on, gap } = appState.exploded;
+  explodeGap.disabled = !on;
+  explodeLabel.textContent = `${gap} mm`;
+  viewport.setLift(on ? explodeOffsets(gap) : new Map());
+}
+explodeToggle.addEventListener('change', () => setState({ exploded: { ...appState.exploded, on: explodeToggle.checked } }));
+explodeGap.addEventListener('input', () => setState({ exploded: { ...appState.exploded, gap: Number(explodeGap.value) } }));
+subscribe((s, patch) => { if ('exploded' in patch || 'docVersion' in patch || 'soloLayerId' in patch) applyExplode(); });
 subscribe((s, patch) => { if ('plate' in patch) viewport.setPlate(s.plate); });
 
 // ---------- undo / redo buttons ----------
@@ -54,7 +67,7 @@ subscribe((s, patch) => {
 // ---------- 3D preview ----------
 const statsEl = document.getElementById('previewStats');
 const problemsEl = document.getElementById('previewProblems');
-createPreviewBuilder({ viewport, onError: (err) => setStatus(`3D preview failed: ${err.message}`, true) });
+createPreviewBuilder({ viewport, onResult: () => applyExplode(), onError: (err) => setStatus(`3D preview failed: ${err.message}`, true) });
 
 function renderPreviewInfo() {
   const p = appState.preview;

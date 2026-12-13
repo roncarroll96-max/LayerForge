@@ -9,6 +9,7 @@ import { shapePieces, silhouettePieces } from '../core/shapeOps.js';
 import { PALETTES } from '../core/palettes.js';
 import { customColors } from '../core/colors.js';
 import { createLogger } from '../core/log.js';
+import { layersFromHeights } from '../core/layers.js';
 
 const log = createLogger('import');
 
@@ -137,6 +138,11 @@ export function transformPieces(pieces, { from = [0, 0], to = [0, 0], k = 1 }) {
 // importer's own groups ({ id: { name, parentId } }, shapes point at them by groupId). With a
 // `groupName`, everything is wrapped in one more group of that name when there is more than one
 // piece; the importer's groups then sit inside it.
+// Layers: into an empty project the import's own layers (backplate, colors) replace the starting
+// layer. Into a project with shapes it shares the existing layers from the bottom up (its backplate
+// on the bottom layer, its colors on the next), so designs sit side by side on the plate; its shapes
+// then follow those layers' thicknesses, and layers it needs beyond the existing ones are added on
+// top. The returned list carries a `layerNote` for the status line.
 export function addImportedShapes(shapes, { groupName, groups = {} } = {}) {
   if (!shapes.length) return [];
   const temp = { shapes, groups: structuredClone(groups) };
@@ -150,13 +156,58 @@ export function addImportedShapes(shapes, { groupName, groups = {} } = {}) {
       temp.groups[outer] = { name: groupName, parentId: null };
     }
   }
+  // Layers from the importer's heights: a backplate layer and a color layer above it (one per
+  // height when colors are raised). Imported models on their own go on the active layer.
+  let newLayers = [];
+  let layerNote = '';
+  let lastLayerId = null;
+  if (shapes.every((s) => s.type === 'mesh')) {
+    for (const s of shapes) { s.layerId = appState.doc.activeLayerId; s.ownThickness = s.thickness; }
+  } else {
+    newLayers = layersFromHeights(shapes);
+    nameImportLayers(newLayers, shapes, groupName || 'Import');
+    if (appState.doc.shapes.length) {
+      const shared = appState.doc.layers.filter((l) => !l.inlay);
+      const placed = [];
+      const changed = [];
+      newLayers = newLayers.filter((nl, i) => {
+        const target = shared[i];
+        if (!target) return true; // more layers than the project has: add this one on top
+        for (const s of shapes) if (s.layerId === nl.id) s.layerId = target.id;
+        placed.push(`${nl.name.replace(`${groupName || 'Import'} `, '')} → ${target.name}`);
+        if (Math.abs(nl.thickness - target.thickness) > 1e-6) changed.push(`${nl.thickness} → ${target.thickness} mm`);
+        lastLayerId = target.id;
+        return false;
+      });
+      layerNote = `shared layers: ${placed.join(', ')}`
+        + (changed.length ? ` (thickness follows those layers: ${changed.join(', ')})` : '')
+        + (newLayers.length ? ` · added ${newLayers.map((l) => l.name).join(', ')} on top` : '');
+    }
+  }
   changeDoc((doc) => {
     Object.assign(doc.groups, temp.groups);
+    if (!doc.shapes.length && newLayers.length) doc.layers = newLayers;
+    else doc.layers.push(...newLayers);
+    const last = newLayers[newLayers.length - 1]?.id || lastLayerId;
+    if (last) doc.activeLayerId = last;
     doc.shapes.push(...shapes);
   });
   setSelection(shapes.map((s) => s.id));
-  log.info(`imported ${shapes.length} shape(s)${groupName ? ` as "${groupName}"` : ''}`);
-  return shapes;
+  log.info(`imported ${shapes.length} shape(s)${groupName ? ` as "${groupName}"` : ''}${layerNote ? `, ${layerNote}` : ''}`);
+  return Object.assign(shapes, { layerNote });
+}
+
+const BACKPLATE_NAME = /^(backplate|backing)$/i;
+
+// "<file> backplate", "<file> colors" (numbered when there are several color layers).
+function nameImportLayers(layers, shapes, base) {
+  if (layers.length === 1) { layers[0].name = base; return; }
+  const isPlate = (l) => shapes.filter((s) => s.layerId === l.id).every((s) => BACKPLATE_NAME.test(s.name));
+  const colorLayers = layers.filter((l) => !isPlate(l));
+  for (const l of layers) {
+    const k = colorLayers.indexOf(l);
+    l.name = k < 0 ? `${base} backplate` : colorLayers.length > 1 ? `${base} colors ${k + 1}` : `${base} colors`;
+  }
 }
 
 // How much to shrink something w × h mm so it fits on the plate (1 = fits already).

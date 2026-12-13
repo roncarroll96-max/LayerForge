@@ -3,6 +3,7 @@
 import { appState, setState, blankDocument } from './appState.js';
 import { shapesBBox, hitTest } from './geometry.js';
 import { createLogger } from './log.js';
+import { applyLayers, isShown, isLocked } from './layers.js';
 
 const log = createLogger('document');
 
@@ -41,7 +42,9 @@ let lastCoalesce = { key: null, time: 0 };
 
 function snapshot() {
   const d = appState.doc;
-  return JSON.stringify({ shapes: d.shapes, groups: d.groups, plate: appState.plate });
+  return JSON.stringify({
+    shapes: d.shapes, groups: d.groups, layers: d.layers, activeLayerId: d.activeLayerId, faceDown: !!d.faceDown, plate: appState.plate,
+  });
 }
 
 function pushUndo(coalesceKey) {
@@ -60,6 +63,12 @@ function restore(snap) {
   const data = JSON.parse(snap);
   appState.doc.shapes = data.shapes;
   appState.doc.groups = data.groups || {};
+  if (data.layers) {
+    appState.doc.layers = data.layers;
+    appState.doc.activeLayerId = data.activeLayerId;
+    appState.doc.faceDown = !!data.faceDown;
+  }
+  applyLayers(appState.doc);
   appState.doc.dirty = true;
   const ids = new Set(data.shapes.map((s) => s.id));
   const patch = {
@@ -105,14 +114,16 @@ export function changeDoc(mutator, { dirty = true, undo: recordUndo = true, coal
     }
   }
   mutator(appState.doc);
+  applyLayers(appState.doc); // heights follow the layers
   if (dirty) appState.doc.dirty = true;
   setState({ docVersion: appState.docVersion + 1, historyVersion: appState.historyVersion + 1 });
 }
 
 export function replaceDocument(doc) {
+  applyLayers(doc);
   undoStack.length = 0;
   redoStack.length = 0;
-  setState({ doc, selection: [], docVersion: appState.docVersion + 1, historyVersion: appState.historyVersion + 1 });
+  setState({ doc, selection: [], soloLayerId: null, docVersion: appState.docVersion + 1, historyVersion: appState.historyVersion + 1 });
   log.info(`document: ${doc.name} (${doc.shapes.length} shapes)`);
 }
 
@@ -159,16 +170,6 @@ export function dependentsOf(id) {
   return out;
 }
 
-// Topmost visible shape under a point, ignoring `exclude` ids.
-function shapeUnder(pt, exclude = new Set()) {
-  const shapes = appState.doc.shapes;
-  for (let i = shapes.length - 1; i >= 0; i--) {
-    const s = shapes[i];
-    if (s.visible && !exclude.has(s.id) && hitTest(s, pt, 0)) return s;
-  }
-  return null;
-}
-
 // ---------- selection and groups ----------
 // Groups can sit inside other groups: doc.groups[id] = { name, parentId }. A shape's groupId is
 // its innermost group. Canvas clicks pick the outermost group; the Objects list can pick any level.
@@ -201,8 +202,10 @@ export function withGroups(ids) {
   return [...out];
 }
 
+// Shapes on locked layers can't be selected.
 export function setSelection(ids) {
-  setState({ selection: [...new Set(ids)] });
+  const locked = new Set(appState.doc.shapes.filter(isLocked).map((s) => s.id));
+  setState({ selection: [...new Set(ids)].filter((id) => !locked.has(id)) });
 }
 
 // The key object for aligning: the shape (with its group) the user clicked last.
@@ -219,7 +222,7 @@ export function toggleInSelection(ids) {
 }
 
 export function selectAll() {
-  setSelection(appState.doc.shapes.filter((s) => s.visible).map((s) => s.id));
+  setSelection(appState.doc.shapes.filter((s) => isShown(s)).map((s) => s.id));
 }
 
 // The pieces the selection is made of: for each selected shape, the outermost group around it
@@ -345,10 +348,9 @@ export function nextName(kind) {
 }
 
 // props: { type, x, y, width, height, rotation?, params, colorId?, nameKind? }
-// A new shape drawn over another one automatically sits on top of it.
+// A new shape goes on the active layer and takes its height and thickness.
 export function addShape(props) {
   const { nameKind, ...rest } = props;
-  const under = shapeUnder([props.x, props.y]);
   const shape = {
     id: newId(),
     name: nextName(nameKind || props.type),
@@ -356,15 +358,17 @@ export function addShape(props) {
     colorId: appState.currentFilament,
     visible: true,
     z: 0,
-    thickness: under ? DEFAULT_LAYER_THICKNESS : DEFAULT_BASE_THICKNESS,
-    restsOn: under ? under.id : null,
+    thickness: DEFAULT_BASE_THICKNESS,
+    layerId: appState.doc.activeLayerId,
+    ownThickness: null,
+    restsOn: null,
     groupId: null,
     ...rest,
     params: { ...(props.params || {}) },
   };
   changeDoc((doc) => doc.shapes.push(shape));
   setSelection([shape.id]);
-  log.info(`added ${shape.name}${under ? ` on ${under.name}` : ''}`);
+  log.info(`added ${shape.name}`);
   return shape;
 }
 
@@ -479,20 +483,6 @@ export function reorderSelected(dir) {
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
   }, { coalesce: 'reorder' });
-}
-
-// "Sit on shape below": rest each selected shape on the topmost shape beneath its centre.
-export function sitOnShapeBelow() {
-  const sel = selectedShapes();
-  changeDoc((doc) => {
-    for (const s of sel) {
-      const exclude = new Set([s.id, ...dependentsOf(s.id)]);
-      const under = shapeUnder([s.x, s.y], exclude);
-      const target = doc.shapes.find((x) => x.id === s.id);
-      target.restsOn = under ? under.id : null;
-      if (!under) target.z = 0;
-    }
-  });
 }
 
 export function selectionBBox() {

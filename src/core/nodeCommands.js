@@ -265,7 +265,9 @@ export function joinSelectedLines() {
     visible: true,
     z: lines[0].z || 0,
     thickness: lines[0].thickness,
-    restsOn: lines[0].restsOn,
+    restsOn: null,
+    layerId: lines[0].layerId,
+    ownThickness: lines[0].ownThickness ?? null,
     groupId: null,
     ...pathFromWorldNodes(nodes, false, lines[0].params.strokeWidth || 1),
   };

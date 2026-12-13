@@ -73,6 +73,9 @@ Built in milestones, with the core loop first, so there's a usable app early.
     by task, starter templates (coin, keychain, sign) and a short first-launch tour.
 26. **Recovery copy:** saved automatically about once a minute. After a crash, it offers to restore it.
 
+**Layers (0.7)**: see [APP-SPEC-layers.md](APP-SPEC-layers.md): layers as height bands, inlays,
+face-down printing and an exploded 3D view.
+
 ### Later (not in version 1)
 - Multiple build plates per project
 - Painted surfaces (coloring individual faces in 3D)

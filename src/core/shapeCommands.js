@@ -10,6 +10,7 @@ import {
   shapePieces, offsetPieces, silhouettePieces,
 } from './shapeOps.js';
 import { createLogger } from './log.js';
+import { makeLayer } from './layers.js';
 import { bestCircle, roundNearCircles, nearCircle, circleRing } from './circles.js';
 
 const log = createLogger('shapeOps');
@@ -17,7 +18,7 @@ const log = createLogger('shapeOps');
 // Selected shapes, bottom of the stack first.
 const inStackOrder = () => selectedShapes();
 
-// A new region shape that takes its color, height and stacking from `base`.
+// A new region shape that takes its color, layer and thickness from `base`.
 export function regionFrom(base, pieces, nameKind) {
   return {
     id: newId(),
@@ -27,7 +28,9 @@ export function regionFrom(base, pieces, nameKind) {
     visible: true,
     z: base.z || 0,
     thickness: base.thickness,
-    restsOn: base.restsOn,
+    restsOn: null,
+    layerId: base.layerId,
+    ownThickness: base.ownThickness ?? null,
     groupId: null,
     ...regionFromWorldPieces(pieces),
   };
@@ -68,43 +71,41 @@ export function breakApartSelected() {
 
 // Silhouette: one outline around everything selected (imported models included), in the current
 // filament color. opts: { border, joinGaps, keepHoles, thickness, lift }. With `lift`, it becomes
-// a backing: it goes under the selection's lowest point and the selection sits on top of it.
+// a backing on a new layer under the selection's lowest layer, so everything above sits on it;
+// otherwise it goes on the selection's lowest layer with its own thickness.
 export function silhouetteSelected(opts) {
   const shapes = inStackOrder();
   if (!shapes.length) return 'Select one or more shapes first';
   const pieces = silhouettePieces(shapes.flatMap(shapePieces), opts);
   if (!pieces.length) return 'The border shrinks everything away, so nothing was made';
-  const heights = resolveHeights();
-  const minZ = Math.min(...shapes.map((s) => heights.get(s.id)));
   const thickness = opts.thickness || DEFAULT_BASE_THICKNESS;
+  const lowest = appState.doc.layers.find((l) => shapes.some((s) => s.layerId === l.id)) || appState.doc.layers[0];
   const sil = {
     id: newId(),
     name: nextName('silhouette'),
     type: 'region',
     colorId: appState.currentFilament,
     visible: true,
-    z: minZ,
+    z: 0,
     thickness,
     restsOn: null,
+    layerId: lowest.id,
+    ownThickness: opts.lift ? null : thickness,
     groupId: null,
     ...regionFromWorldPieces(pieces),
   };
+  const backingLayer = opts.lift ? makeLayer(`${sil.name} backing`, thickness) : null;
+  if (backingLayer) sil.layerId = backingLayer.id;
   sil.groupId = groupForNewShape(shapes.map((s) => s.id)); // moves with the design it outlines
   const sel = new Set(shapes.map((s) => s.id));
   changeDoc((doc) => {
     const i = doc.shapes.findIndex((s) => sel.has(s.id));
     doc.shapes.splice(i < 0 ? 0 : i, 0, sil);
-    if (!opts.lift) return;
-    for (const s of doc.shapes) {
-      if (!sel.has(s.id) || (s.restsOn && sel.has(s.restsOn))) continue; // stacked ones follow
-      if (s.restsOn) continue; // sits on something outside the selection: leave it
-      if (Math.abs((s.z || 0) - minZ) < 1e-6) s.restsOn = sil.id;
-      else s.z = (s.z || 0) + thickness;
-    }
+    if (backingLayer) doc.layers.splice(doc.layers.findIndex((l) => l.id === lowest.id), 0, backingLayer);
   });
   setSelection([sil.id]);
   log.info(`silhouette of ${shapes.length} shape(s): ${pieces.length} piece(s)`);
-  return `${sil.name}: ${pieces.length} piece${pieces.length > 1 ? 's' : ''}${opts.lift ? `, ${thickness} mm under the selection` : ''}. Click a color in the bottom bar to change its color.`;
+  return `${sil.name}: ${pieces.length} piece${pieces.length > 1 ? 's' : ''}${opts.lift ? ` on a new ${thickness} mm layer under the selection` : ''}. Click a color in the bottom bar to change its color.`;
 }
 
 // Make circle: each selected shape becomes the circle that best fits its outline. A shape with

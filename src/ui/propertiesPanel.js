@@ -2,8 +2,13 @@
 // loses focus. Positions are shape centres, in mm, with Y pointing up like the printer bed.
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, dependentsOf, sitOnShapeBelow, topGroupId,
+  selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, topGroupId,
 } from '../core/document.js';
+import {
+  activeLayer, layerById, layerIndex, updateLayer, addLayer, duplicateLayer, moveLayer, selectLayerShapes,
+  moveShapesToLayer, setOwnThickness, setFaceDown,
+} from '../core/layers.js';
+import { askDeleteLayer } from './layerDialogs.js';
 import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import {
@@ -32,10 +37,11 @@ export function initPropertiesPanel(body, title) {
 
   function render() {
     const shapes = selectedShapes();
-    const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '')).join('|') || 'none')
+    const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '')).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
-      + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`;
+      + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
+      + `|${JSON.stringify(shapes.length ? '' : activeLayer())}|${appState.doc.layers.length}|${appState.doc.faceDown}|${appState.dimOtherLayers}`;
     if (sig !== signature || !body.contains(document.activeElement)) {
       signature = sig;
       body.replaceChildren();
@@ -122,12 +128,54 @@ export function initPropertiesPanel(body, title) {
     section('Snapping');
     row(checkbox('Snap to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }), 'Shortcut: # · hold Alt while dragging to ignore'));
     row(numField('Grid step', appState.snap.step, (v) => setState({ snap: { ...appState.snap, step: v } }), { min: 0.1, max: 50, step: 0.5 }));
+    renderLayer();
+    section('Printing');
+    row(checkbox('Print face-down', !!appState.doc.faceDown, (v) => setFaceDown(v),
+      'Design it the way it will be seen. The 3D view and the 3MF turn the print over (layer order flipped, design mirrored left to right), so text reads right when you turn the finished piece over.'));
     section('New shapes use');
     colorRow(appState.currentFilament);
     const p = document.createElement('p');
     p.className = 'hint';
     p.textContent = 'Pick a drawing tool on the left, or press its key: V select, R rectangle, U rounded, E ellipse, N polygon, S star, L line, P pen.';
     body.appendChild(p);
+  }
+
+  // The active layer: one slab of the print. Click a layer in the Objects list to pick it.
+  function renderLayer() {
+    const L = activeLayer();
+    if (!L) return;
+    const i = layerIndex(L.id);
+    const layers = appState.doc.layers;
+    section(`Active layer (${i + 1} of ${layers.length}, from the bottom)`);
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 'name-input';
+    name.value = L.name;
+    name.title = 'Layer name';
+    name.addEventListener('change', () => { const v = name.value.trim(); if (v) updateLayer(L.id, { name: v }); });
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
+    row(name);
+    row(numField(L.inlay ? 'Depth' : 'Thickness', L.thickness, (v) => updateLayer(L.id, { thickness: v }, { coalesce: 'layer-thickness' }), {
+      min: 0.05, max: 500, title: L.inlay ? 'How deep the inlay sinks into the layer below' : 'Every shape on this layer gets this thickness (unless it has its own)',
+    }));
+    const inlay = checkbox('Inlay into the layer below', !!L.inlay, (v) => updateLayer(L.id, { inlay: v }),
+      i === 0 ? 'The bottom layer has nothing below it to sink into' : 'Sink this layer\'s shapes into the layer below, flush with its top, with matching cut-outs: both colors show on one flat face');
+    if (i === 0) inlay.querySelector('input').disabled = true;
+    row(inlay);
+    const info = document.createElement('p');
+    info.className = 'hint small';
+    info.textContent = `From ${fmt(L.base ?? 0)} to ${fmt(L.top ?? 0)} mm`
+      + `${L.clamped ? ` · limited to ${fmt(L.depth)} mm deep so it doesn't cut through the layer below` : ''}`;
+    body.appendChild(info);
+    row(checkbox('Dim other layers in 2D', appState.dimOtherLayers, (v) => setState({ dimOtherLayers: v }), 'Fade shapes that aren\'t on the active layer'));
+    buttonGrid([
+      cmdButton('+ Layer above', 'Add a new layer above this one', () => { addLayer({ aboveId: L.id }); }),
+      cmdButton('Duplicate', 'Copy this layer and its shapes', () => duplicateLayer(L.id)),
+      cmdButton('Move up', 'Move this layer up one', () => { moveLayer(L.id, 1); }),
+      cmdButton('Move down', 'Move this layer down one', () => { moveLayer(L.id, -1); }),
+      cmdButton('Select shapes', 'Select every shape on this layer', () => selectLayerShapes(L.id)),
+      cmdButton('Delete…', layers.length < 2 ? 'There is always at least one layer' : 'Delete this layer', () => { askDeleteLayer(L); }),
+    ]);
   }
 
   function renderSingle(s) {
@@ -508,58 +556,46 @@ export function initPropertiesPanel(body, title) {
     }
   }
 
-  // Height in 3D: what the shape sits on, its base height and its thickness.
+  // Height in 3D: the layer sets the base and thickness; a shape can have its own thickness.
   function renderHeight(shapes) {
-    section('Height (3D)');
-    const heights = resolveHeights();
+    section('Layer and height (3D)');
     const ids = shapes.map((s) => s.id);
+    const layerIds = new Set(shapes.map((s) => s.layerId));
+    const wrap = document.createElement('label');
+    wrap.className = 'field wide';
+    wrap.title = 'The layer decides where the shape sits in the print (you can also drag it onto a layer in the Objects list)';
+    const span = document.createElement('span');
+    span.textContent = 'Layer';
+    const select = document.createElement('select');
+    select.className = 'palette-select';
+    if (layerIds.size > 1) select.add(new Option('(several layers)', ''));
+    for (let i = appState.doc.layers.length - 1; i >= 0; i--) {
+      const L = appState.doc.layers[i];
+      select.add(new Option(`${L.name}${L.locked ? ' (locked)' : ''}`, L.id));
+    }
+    select.value = layerIds.size > 1 ? '' : shapes[0].layerId;
+    select.addEventListener('change', () => { if (select.value) setStatus(moveShapesToLayer(ids, select.value)); });
+    wrap.append(span, select);
+    row(wrap);
+
+    const own = shapes.filter((s) => s.ownThickness);
+    const same = shapes.every((s) => s.thickness === shapes[0].thickness);
+    const field = numField('Thickness', same ? shapes[0].thickness : 0, (v) => setOwnThickness(ids, v), {
+      min: 0.05, max: 500, title: 'Typing a thickness gives the shape its own, instead of its layer\'s',
+    });
+    if (!same) { field.querySelector('input').placeholder = 'mixed'; field.querySelector('input').value = ''; }
+    row(field);
+    const info = document.createElement('p');
+    info.className = 'hint small';
     if (shapes.length === 1) {
       const s = shapes[0];
-      const sitsWrap = document.createElement('label');
-      sitsWrap.className = 'field wide';
-      sitsWrap.title = 'A shape sitting on another starts at its top and moves up and down with it';
-      const span = document.createElement('span');
-      span.textContent = 'Sits on';
-      const select = document.createElement('select');
-      select.className = 'palette-select';
-      select.add(new Option('Build plate', ''));
-      const blocked = dependentsOf(s.id);
-      for (let i = appState.doc.shapes.length - 1; i >= 0; i--) {
-        const o = appState.doc.shapes[i];
-        if (o.id === s.id || blocked.has(o.id)) continue;
-        select.add(new Option(o.name, o.id));
-      }
-      select.value = s.restsOn || '';
-      select.addEventListener('change', () => updateShapes([s.id], (sh) => {
-        sh.restsOn = select.value || null;
-        if (!sh.restsOn) sh.z = 0;
-      }));
-      sitsWrap.append(span, select);
-      row(sitsWrap);
-      const base = heights.get(s.id) ?? 0;
-      const baseField = numField('Base', base, (v) => updateShapes([s.id], (sh) => { sh.z = v; }), {
-        min: 0, title: s.restsOn ? 'Set by the shape it sits on' : 'Height above the build plate',
-      });
-      if (s.restsOn) baseField.querySelector('input').disabled = true;
-      row(baseField, numField('Thickness', s.thickness, (v) => updateShapes([s.id], (sh) => { sh.thickness = v; }), { min: 0.1, max: 500 }));
-      const top = document.createElement('p');
-      top.className = 'hint small';
-      top.textContent = `Top at ${fmt(base + s.thickness)} mm`;
-      body.appendChild(top);
+      const L = layerById(s.layerId);
+      info.textContent = `From ${fmt(s.z)} to ${fmt(s.z + s.thickness)} mm · ${s.ownThickness ? `own thickness (${L?.name || 'layer'}: ${fmt(L?.depth ?? 0)} mm)` : `thickness from ${L?.name || 'its layer'}`}`;
     } else {
-      const same = shapes.every((s) => s.thickness === shapes[0].thickness);
-      const field = numField('Thickness', same ? shapes[0].thickness : 0, (v) => updateShapes(ids, (sh) => { sh.thickness = v; }), { min: 0.1, max: 500 });
-      if (!same) field.querySelector('input').placeholder = 'mixed';
-      if (!same) field.querySelector('input').value = '';
-      row(field);
+      info.textContent = own.length ? `${own.length} of ${shapes.length} have their own thickness` : 'Thickness from their layers';
     }
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'mini-btn';
-    btn.textContent = 'Sit on shape below';
-    btn.title = 'Rest on the topmost shape under the centre (or the plate if there is none)';
-    btn.addEventListener('click', sitOnShapeBelow);
-    row(btn);
+    body.appendChild(info);
+    if (own.length) row(cmdButton('Use the layer\'s thickness', 'Follow the layer\'s thickness again', () => { setOwnThickness(own.map((s) => s.id), null); }));
   }
 
   function renderMulti(shapes) {
@@ -607,7 +643,8 @@ export function initPropertiesPanel(body, title) {
   subscribe((state, patch) => {
     if ('selection' in patch || 'docVersion' in patch || 'colorsVersion' in patch
       || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch
-      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch || 'alignTo' in patch || 'keyId' in patch) {
+      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch || 'alignTo' in patch || 'keyId' in patch
+      || 'dimOtherLayers' in patch) {
       if ('selection' in patch || 'lockProportions' in patch || 'fontsVersion' in patch) signature = ''; // force rebuild
       render();
     }
