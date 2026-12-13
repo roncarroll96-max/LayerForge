@@ -138,7 +138,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
   subscribe((state, patch) => {
     if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch
-      || 'alignTo' in patch || 'keyId' in patch) requestRender();
+      || 'alignTo' in patch || 'keyId' in patch || 'booleanPreview' in patch) requestRender();
     if ('plate' in patch) fitPlate();
     if ('mode' in patch && state.mode === 'design2d') requestRender();
   });
@@ -209,8 +209,11 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
   function drawShapes() {
     const sel = new Set(appState.selection);
+    const preview = appState.booleanPreview; // Boolean Assistant: the shapes it would replace fade
+    const replaced = new Set(preview?.ids || []);
     for (const shape of appState.doc.shapes) {
       if (!shape.visible) continue;
+      ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : 1;
       const hex = colorHex(shape.colorId);
       if (hasPieces(shape)) {
         // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
@@ -243,6 +246,8 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
         ctx.stroke();
       }
     }
+    ctx.globalAlpha = 1;
+    if (preview) drawBooleanPreview(preview);
     // Selected outlines on top so they stay visible under overlapping shapes.
     ctx.setLineDash([5, 4]);
     ctx.strokeStyle = '#f08a24';
@@ -253,6 +258,22 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
       ctx.stroke();
     }
     ctx.setLineDash([]);
+  }
+
+  // The result the Boolean Assistant would make, in its color with a bright outline.
+  function drawBooleanPreview({ pieces, colorId }) {
+    ctx.beginPath();
+    for (const pc of pieces) {
+      for (const ring of [pc.outer, ...pc.holes]) {
+        ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.closePath();
+      }
+    }
+    ctx.fillStyle = colorHex(colorId);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = '#2ec4b6';
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
 
   function niceStep(minPx) {

@@ -7,11 +7,13 @@ import {
 import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import {
-  unionSelected, differenceSelected, intersectionSelected, combineSelected, breakApartSelected,
+  combineSelected, breakApartSelected,
   canBreakApart, offsetSelected, alignSelected, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
 } from '../core/shapeCommands.js';
 import { CIRCLE_LEVELS } from '../core/circles.js';
 import { setStatus } from './shell.js';
+import { runBoolean } from './booleanTools.js';
+import { BOOLEAN_OPS, booleanReason } from '../core/booleanCommands.js';
 import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
 import {
   listFamilies, fontAvailable, fontRefFor, localFontsSupported, localFontsLoaded, loadInstalledFonts, loadFontFile,
@@ -381,13 +383,18 @@ export function initPropertiesPanel(body, title) {
       return;
     }
     if (shapes.length >= 2 || canBreakApart(shapes)) {
-      section('Combine shapes');
+      section('Boolean and combine');
       const btns = [];
       if (shapes.length >= 2) {
+        // Boolean tools: same rules as the stacked button on the tool strip.
+        for (const [op, label] of [['assistant', 'Assistant…'], ['union', 'Union'], ['subtract', 'Subtract'], ['intersect', 'Intersection'], ['weld', 'Weld']]) {
+          const info = BOOLEAN_OPS[op];
+          const reason = booleanReason(op);
+          const b = cmdButton(label, `${info.label} (${info.keys}): ${info.title}${reason ? `\nNot available: ${reason}` : ''}`, () => runBoolean(op));
+          b.classList.toggle('unavailable', !!reason);
+          btns.push(b);
+        }
         btns.push(
-          cmdButton('Union', 'Merge into one outline. Color and height come from the lowest shape in the stack.', unionSelected),
-          cmdButton('Difference', 'Cut the upper shapes out of the lowest one', differenceSelected),
-          cmdButton('Intersection', 'Keep only the area all shapes share', intersectionSelected),
           cmdButton('Combine', 'Make one shape that keeps each outline (Ctrl+K). Break apart separates them again.', combineSelected),
         );
       }

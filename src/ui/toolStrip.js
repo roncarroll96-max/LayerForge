@@ -19,7 +19,7 @@ const ICONS = {
 
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
-export function initToolStrip(container, { onFit }) {
+export function initToolStrip(container, { onFit, afterTools }) {
   const order = ['select', 'node', 'rect', 'rounded', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text'];
   const buttons = {};
   for (const name of order) {
@@ -34,6 +34,7 @@ export function initToolStrip(container, { onFit }) {
     container.appendChild(b);
     buttons[name] = b;
   }
+  afterTools?.(container); // the stacked Boolean button sits right under the drawing tools
 
   container.appendChild(Object.assign(document.createElement('hr'), { className: 'tool-sep' }));
 

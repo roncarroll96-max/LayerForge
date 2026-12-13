@@ -21,6 +21,7 @@ export const TYPE_LABELS = {
   difference: 'Difference',
   intersection: 'Intersection',
   combined: 'Combined',
+  weld: 'Weld',
   offset: 'Offset',
 };
 
@@ -223,7 +224,7 @@ export function selectAll() {
 
 // The pieces the selection is made of: for each selected shape, the outermost group around it
 // that is selected completely, or the shape itself. Returns [{ groupId } | { shapeId }].
-function selectionUnitsOf(doc, ids) {
+export function selectionUnitsOf(doc, ids) {
   const sel = new Set(ids);
   const full = new Map();
   const isFull = (g) => {

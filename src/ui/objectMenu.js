@@ -10,6 +10,8 @@ import {
 } from '../core/nodeCommands.js';
 import { selectionUnits, alignSelected, ALIGN_EDGES } from '../core/shapeCommands.js';
 import { showContextMenu } from './contextMenu.js';
+import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommands.js';
+import { runBoolean } from './booleanTools.js';
 import { setStatus } from './shell.js';
 
 // options.onRename: shown as "Rename" (the Objects list renames in place); options.heading
@@ -63,6 +65,16 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
   for (const [edge, keys] of [['left', 'Alt+Left'], ['hcenter', 'Alt+PgDn'], ['right', 'Alt+Right'], ['top', 'Alt+Up'],
     ['vcenter', 'Alt+PgUp'], ['bottom', 'Alt+Down'], ['centers', 'Alt+Home']]) {
     items.push({ label: `${ALIGN_EDGES[edge].replace('Align ', '').replace(/^./, (c) => c.toUpperCase())} (${keys})`, run: () => setStatus(alignSelected(edge)) });
+  }
+  // Boolean tools, for two or more shapes.
+  if (shapes.length >= 2) {
+    const units = booleanUnits();
+    items.push('sep', { heading: 'Boolean' });
+    for (const op of ['assistant', 'union', 'subtract', 'intersect', 'weld']) {
+      const info = BOOLEAN_OPS[op];
+      const reason = booleanReason(op, units);
+      items.push({ label: `${info.label}${op === 'assistant' ? '…' : ''} (${info.keys})`, disabled: !!reason, title: reason || info.title, run: () => runBoolean(op) });
+    }
   }
   items.push('sep');
   if (groupOfOne && groupOfOne.length > 1) {

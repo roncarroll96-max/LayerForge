@@ -66,25 +66,6 @@ export function shapePieces(shape) {
   return treeToPieces(clip(ClipperLib.ClipType.ctUnion, shapeToPaths(shape)));
 }
 
-export function unionPieces(shapes) {
-  return treeToPieces(clip(ClipperLib.ClipType.ctUnion, shapes.flatMap(shapeToPaths)));
-}
-
-// First shape minus all the others.
-export function differencePieces([base, ...cutters]) {
-  return treeToPieces(clip(ClipperLib.ClipType.ctDifference, shapeToPaths(base), cutters.flatMap(shapeToPaths)));
-}
-
-// Area shared by every shape.
-export function intersectionPieces([first, ...rest]) {
-  let pieces = shapePieces(first);
-  for (const s of rest) {
-    if (!pieces.length) break;
-    pieces = treeToPieces(clip(ClipperLib.ClipType.ctIntersection, piecesToPaths(pieces), shapeToPaths(s)));
-  }
-  return pieces;
-}
-
 // Grow (distance > 0) or shrink (< 0) a shape's area. corners: 'round' | 'sharp'.
 export function offsetPieces(shape, distance, corners = 'round') {
   const join = corners === 'sharp' ? ClipperLib.JoinType.jtMiter : ClipperLib.JoinType.jtRound;
@@ -220,4 +201,11 @@ function clipPaths(paths) {
   const out = new ClipperLib.Paths();
   c.Execute(ClipperLib.ClipType.ctUnion, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
   return out;
+}
+
+// A group's area for the Boolean tools: every outline of every member, filled with the even-odd
+// rule, so a circle grouped with a smaller circle inside it acts as one donut.
+export function evenOddPieces(shapes) {
+  const rings = shapes.flatMap((s) => shapePieces(s).flatMap((pc) => [pc.outer, ...pc.holes]));
+  return piecesFromRings(rings, 'evenodd');
 }

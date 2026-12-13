@@ -6,6 +6,7 @@ import {
 } from '../core/document.js';
 import { combineSelected, breakApartSelected, alignSelected } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
+import { runBoolean, openBooleanAssistant } from './booleanTools.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
 import { isTyping } from '../view2d/canvas2d.js';
 
@@ -31,7 +32,17 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
     if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? ungroupSelected() : groupSelected(); return; }
+    if (ctrl && k === 'b' && !e.shiftKey) { e.preventDefault(); openBooleanAssistant(); return; }
     if (ctrl) return;
+
+    // Alt + plus / minus / * / W: Boolean Union, Subtract, Intersection and Weld.
+    if (e.altKey) {
+      const op = (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=') ? 'union'
+        : (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-') ? 'subtract'
+          : (e.code === 'NumpadMultiply' || e.key === '*' || (e.shiftKey && e.code === 'Digit8')) ? 'intersect'
+            : (k === 'w' && !e.shiftKey) ? 'weld' : null;
+      if (op) { e.preventDefault(); runBoolean(op); return; }
+    }
 
     // Alt+arrows / Home / Page Up / Page Down: align the selection.
     const ALIGN_KEYS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom', Home: 'centers', PageDown: 'hcenter', PageUp: 'vcenter' };

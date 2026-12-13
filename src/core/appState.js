@@ -34,6 +34,8 @@ export const appState = {
   offset: { distance: 2, corners: 'round' },  // last used Offset settings
   circleLevel: 'near',     // Circles tools: how far from round still counts
   alignTo: 'selection', // align target for 2+ items: selection | key | plate
+  booleanOp: 'assistant', // what the stacked Boolean button does on a plain click
+  booleanPreview: null, // Boolean Assistant: { pieces, colorId, ids } drawn over the 2D view
   keyId: null,          // the key object (last clicked shape); with alignTo 'key' the others line up to it
   silhouette: { border: 2, joinGaps: 0, thickness: 2, keepHoles: false, lift: true }, // last used Silhouette settings
   preview: { status: 'idle', shapes: 0, colors: 0, triangles: 0, buildMs: 0, problems: [] },

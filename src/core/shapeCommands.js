@@ -7,7 +7,7 @@ import {
 } from './document.js';
 import { regionFromWorldPieces, shapesBBox, isClosed } from './geometry.js';
 import {
-  unionPieces, differencePieces, intersectionPieces, shapePieces, offsetPieces, silhouettePieces,
+  shapePieces, offsetPieces, silhouettePieces,
 } from './shapeOps.js';
 import { createLogger } from './log.js';
 import { bestCircle, roundNearCircles, nearCircle, circleRing } from './circles.js';
@@ -18,7 +18,7 @@ const log = createLogger('shapeOps');
 const inStackOrder = () => selectedShapes();
 
 // A new region shape that takes its color, height and stacking from `base`.
-function regionFrom(base, pieces, nameKind) {
+export function regionFrom(base, pieces, nameKind) {
   return {
     id: newId(),
     name: nextName(nameKind),
@@ -35,26 +35,6 @@ function regionFrom(base, pieces, nameKind) {
 
 const MESH_MSG = 'Imported models (STL/3MF) can\'t be combined or offset yet';
 const hasMesh = (shapes) => shapes.some((s) => s.type === 'mesh');
-
-// Returns a message for the status bar.
-function booleanCommand(kind, fn) {
-  const shapes = inStackOrder();
-  if (shapes.length < 2) return 'Select two or more shapes first';
-  if (hasMesh(shapes)) return MESH_MSG;
-  const pieces = fn(shapes);
-  if (!pieces.length) {
-    return kind === 'intersection' ? 'The shapes don\'t overlap, so there is nothing in common'
-      : 'Nothing would be left, so nothing was changed';
-  }
-  const result = regionFrom(shapes[0], pieces, kind);
-  replaceShapes(shapes.map((s) => s.id), [result]);
-  log.info(`${kind}: ${shapes.length} shapes -> ${pieces.length} piece(s)`);
-  return `${result.name}: ${pieces.length} piece${pieces.length > 1 ? 's' : ''}, color and height from ${shapes[0].name}`;
-}
-
-export const unionSelected = () => booleanCommand('union', unionPieces);
-export const differenceSelected = () => booleanCommand('difference', differencePieces);
-export const intersectionSelected = () => booleanCommand('intersection', intersectionPieces);
 
 // Combine: one shape whose pieces keep their own outlines (break apart gets them back).
 export function combineSelected() {
