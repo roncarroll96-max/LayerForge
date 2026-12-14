@@ -1,9 +1,9 @@
 // Left objects list: Layers > groups > shapes, top layer at the top (the way the print grows).
-// A layer row: collapse, show/hide, lock, solo, name, thickness. Click a layer to make it the
+// A layer row: fold arrow, show/hide, lock, solo, name, thickness. Click a layer to make it the
 // active one (new shapes go there; in the 3D view it also selects the layer's shapes); drag layers
 // to reorder them, and drag shapes or groups onto a layer to move them there. Shapes and groups:
 // click selects, Ctrl+click adds or removes one, Shift+click selects every row from the last one
-// clicked to this one, double-click renames, right-click opens a menu. A group can reach across layers; it shows under each layer it has
+// clicked to this one, double-click renames, right-click opens a menu. Groups fold too (their arrow), and Fold all folds every layer. A group can reach across layers; it shows under each layer it has
 // shapes on, holding only that layer's shapes.
 import { appState, subscribe } from '../core/appState.js';
 import {
@@ -33,6 +33,7 @@ const fmt = (n) => (Math.round(n * 100) / 100).toString();
 export function initObjectsPanel(list, toolbar) {
   const actions = [
     ['+ Layer', 'Add a layer above the active one (it becomes the active layer)', () => addLayer(), 0],
+    ['Fold all', 'Fold every layer shut so only the layer rows show (click again to open them all)', () => foldAll(), 0],
     ['Raise', 'Move up one within its layer (Page Up)', () => reorderSelected(1), 1],
     ['Lower', 'Move down one within its layer (Page Down)', () => reorderSelected(-1), 1],
     ['Group', 'Group the selected shapes so they select and move together (Ctrl+G). Selected groups go inside the new group.', groupSelected, 2],
@@ -53,6 +54,26 @@ export function initObjectsPanel(list, toolbar) {
 
   let renaming = null;            // shape id, `group:<id>` or `layer:<id>`
   const collapsed = new Set();    // layer ids folded shut (a view setting, not saved)
+  const foldedGroups = new Set(); // `${groupId}:${layerId}`: a group's rows folded under one layer
+  const allFolded = () => appState.doc.layers.every((L) => collapsed.has(L.id));
+  function foldAll() {
+    if (allFolded()) { collapsed.clear(); foldedGroups.clear(); }
+    else for (const L of appState.doc.layers) collapsed.add(L.id);
+    render();
+  }
+
+  // The ▸/▾ arrow at the start of a layer or group row.
+  function foldButton(isShut, what, onToggle) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'fold-btn';
+    b.textContent = isShut ? '▸' : '▾';
+    b.title = isShut ? `Open ${what}` : `Fold ${what} shut`;
+    b.setAttribute('aria-expanded', String(!isShut));
+    b.addEventListener('click', (e) => { e.stopPropagation(); onToggle(); render(); });
+    b.addEventListener('dblclick', (e) => e.stopPropagation());
+    return b;
+  }
 
   function iconButton(cls, svg, title, onClick, pressed) {
     const b = document.createElement('button');
@@ -131,25 +152,23 @@ export function initObjectsPanel(list, toolbar) {
   }
 
   // ---------- rows ----------
-  function layerRow(L, count) {
+  function layerRow(L, count, selCount) {
     const doc = appState.doc;
     const rowEl = document.createElement('div');
     rowEl.className = 'obj-row layer-row';
     rowEl.classList.toggle('active-layer', doc.activeLayerId === L.id);
     rowEl.classList.toggle('hidden-shape', !layerShown(L));
     rowEl.classList.toggle('locked', !!L.locked);
-    const fold = document.createElement('button');
-    fold.type = 'button';
-    fold.className = 'fold-btn';
-    fold.textContent = collapsed.has(L.id) ? '▸' : '▾';
-    fold.title = collapsed.has(L.id) ? 'Show this layer\'s shapes' : 'Fold this layer shut';
-    fold.addEventListener('click', (e) => { e.stopPropagation(); collapsed.has(L.id) ? collapsed.delete(L.id) : collapsed.add(L.id); render(); });
+    const shut = collapsed.has(L.id);
+    const fold = foldButton(shut, 'this layer', () => (shut ? collapsed.delete(L.id) : collapsed.add(L.id)));
+    // A folded layer that holds selected shapes gets a mark, so the selection isn't lost from view.
+    rowEl.classList.toggle('has-selected', shut && selCount > 0);
     const label = nameLabel(`layer:${L.id}`, L.name, (v) => updateLayer(L.id, { name: v }),
       'Click to make this the active layer (new shapes go here) · double-click to rename · drag to reorder · drop shapes here to move them');
     const info = document.createElement('span');
     info.className = 'layer-info';
-    info.textContent = `${L.inlay ? 'inlay ' : ''}${fmt(L.inlay ? L.depth ?? L.thickness : L.thickness)} mm · ${count}`;
-    info.title = `${L.inlay ? `Sunk ${fmt(L.depth ?? L.thickness)} mm into the layer below` : `${fmt(L.thickness)} mm thick`}, from ${fmt(L.base ?? 0)} to ${fmt(L.top ?? 0)} mm · ${count} shape(s)${L.clamped ? ' · inlay limited so it doesn\'t cut through the layer below' : ''}`;
+    info.textContent = `${L.inlay ? 'inlay ' : ''}${fmt(L.inlay ? L.depth ?? L.thickness : L.thickness)} mm · ${shut && selCount ? `${selCount}/` : ''}${count}`;
+    info.title = `${L.inlay ? `Sunk ${fmt(L.depth ?? L.thickness)} mm into the layer below` : `${fmt(L.thickness)} mm thick`}, from ${fmt(L.base ?? 0)} to ${fmt(L.top ?? 0)} mm · ${count} shape(s)${shut && selCount ? ` (${selCount} selected)` : ''}${L.clamped ? ' · inlay limited so it doesn\'t cut through the layer below' : ''}`;
     const solo = iconButton('solo-btn', SOLO, appState.soloLayerId === L.id ? 'Show all layers again' : 'Solo: show only this layer', () => toggleSolo(L.id), appState.soloLayerId === L.id);
     solo.classList.toggle('on', appState.soloLayerId === L.id);
     const lock = iconButton('lock-btn', L.locked ? LOCK_SHUT : LOCK_OPEN, L.locked ? `Unlock ${L.name}` : `Lock ${L.name}: it stays visible but can't be clicked or moved`, () => updateLayer(L.id, { locked: !L.locked }), !!L.locked);
@@ -253,10 +272,12 @@ export function initObjectsPanel(list, toolbar) {
     const rowEl = document.createElement('div');
     rowEl.className = 'obj-row group-row';
     rowEl.style.paddingLeft = `${6 + depth * 16}px`;
-    rowEl.classList.toggle('selected', members.length > 0 && members.every((id) => sel.has(id)));
-    const icon = document.createElement('span');
-    icon.className = 'group-icon';
-    icon.textContent = '▾';
+    const allSel = members.length > 0 && members.every((id) => sel.has(id));
+    rowEl.classList.toggle('selected', allSel);
+    const foldKey = `${groupId}:${layerId}`;
+    const shut = foldedGroups.has(foldKey);
+    rowEl.classList.toggle('has-selected', shut && !allSel && members.some((id) => sel.has(id)));
+    const icon = foldButton(shut, 'this group', () => (shut ? foldedGroups.delete(foldKey) : foldedGroups.add(foldKey)));
     const label = nameLabel(`group:${groupId}`, g.name, (v) => renameGroup(groupId, v));
     rowEl.append(icon, label);
     if (spans) {
@@ -317,13 +338,16 @@ export function initObjectsPanel(list, toolbar) {
     for (const { b, needs } of actionButtons) {
       b.disabled = needs === 'grouped' ? !selShapes.some((s) => s.groupId) : sel.size < needs;
     }
+    const foldBtn = actionButtons[1].b;
+    foldBtn.textContent = allFolded() ? 'Open all' : 'Fold all';
+    foldBtn.title = allFolded() ? 'Open every layer and group' : 'Fold every layer shut so only the layer rows show';
     list.replaceChildren();
     const groups = doc.groups;
     const chains = new Map(doc.shapes.map((s) => [s.id, groupChain(s.groupId).reverse()])); // outermost first
     for (let li = doc.layers.length - 1; li >= 0; li--) {
       const L = doc.layers[li];
       const shapes = doc.shapes.filter((s) => s.layerId === L.id);
-      list.appendChild(layerRow(L, shapes.length));
+      list.appendChild(layerRow(L, shapes.length, shapes.filter((s) => sel.has(s.id)).length));
       if (collapsed.has(L.id)) continue;
       if (!shapes.length) {
         const empty = document.createElement('div');
@@ -346,7 +370,7 @@ export function initObjectsPanel(list, toolbar) {
             if (shown.has(g)) continue;
             shown.add(g);
             list.appendChild(groupRow(g, sel, depth, L.id));
-            walk(depth + 1, g);
+            if (!foldedGroups.has(`${g}:${L.id}`)) walk(depth + 1, g);
           } else if (!shown.has(s.id)) {
             shown.add(s.id);
             list.appendChild(shapeRow(s, sel, depth));

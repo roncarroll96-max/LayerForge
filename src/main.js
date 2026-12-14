@@ -11,6 +11,7 @@ import { initToolStrip } from './ui/toolStrip.js';
 import { initBooleanTools } from './ui/booleanTools.js';
 import { initPropertiesPanel } from './ui/propertiesPanel.js';
 import { initObjectsPanel } from './ui/objectsPanel.js';
+import { initPanelResize } from './ui/panelResize.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
 import { initKeyboard } from './ui/keyboard.js';
@@ -31,6 +32,9 @@ initToolStrip(document.getElementById('toolStrip'), {
 });
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
+const appEl = document.getElementById('app');
+initPanelResize(appEl, { panel: document.querySelector('.panel-left'), side: 'left', key: 'layerforge.objectsWidth', label: 'Objects' });
+initPanelResize(appEl, { panel: document.querySelector('.panel-right'), side: 'right', key: 'layerforge.optionsWidth', label: 'Tool options' });
 initPaletteBar();
 const importer = initImport({ setStatus });
 const fileCommands = initFileMenu({ setStatus, onImport: importer.open });
