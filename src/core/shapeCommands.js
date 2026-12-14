@@ -222,7 +222,7 @@ export function selectionUnits() {
 export const ALIGN_EDGES = {
   left: 'Align left edges', hcenter: 'Align centers left to right', right: 'Align right edges',
   top: 'Align top edges', vcenter: 'Align centers top to bottom', bottom: 'Align bottom edges',
-  centers: 'Align both centers',
+  centers: 'Align by centers',
 };
 
 // The selected item (whole group or single shape) holding the key object, or null.
@@ -265,6 +265,20 @@ export function alignSelected(edge, to = appState.alignTo) {
   if (to === 'plate') return units.length === 1 ? `Aligned to the build plate (${what})` : `Aligned ${units.length} items to the build plate (${what})`;
   if (to === 'key') return `Lined up ${units.length - 1} item(s) to the key object (${what})`;
   return `Aligned ${units.length} items (${what})`;
+}
+
+// Moves everything selected together so the box around it is centred on the build plate; the
+// items keep their places relative to each other.
+export function centerOnPlate() {
+  const shapes = selectedShapes();
+  if (!shapes.length) return 'Select shapes first';
+  const b = shapesBBox(shapes);
+  if (!b) return 'Nothing to center';
+  const dx = -(b.minX + b.maxX) / 2, dy = -(b.minY + b.maxY) / 2;
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return 'Already centered on the build plate';
+  updateShapes(shapes.map((s) => s.id), (s) => { s.x += dx; s.y += dy; });
+  const n = selectionUnits().length;
+  return n === 1 ? 'Centered on the build plate' : `Centered ${n} items on the build plate, keeping their spacing`;
 }
 
 // Equal gaps between items, keeping the outermost two in place. axis: 'x' | 'y'.

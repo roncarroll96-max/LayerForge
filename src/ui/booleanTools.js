@@ -6,8 +6,30 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { colorHex } from '../core/colors.js';
 import { shapePieces } from '../core/shapeOps.js';
 import {
-  BOOLEAN_OPS, booleanUnits, booleanCheck, booleanReason, booleanResult, booleanBase, applyBoolean,
+  BOOLEAN_OPS, booleanUnits, booleanCheck, booleanReason, booleanResult, booleanBase, applyBoolean, setBooleanKeep,
 } from '../core/booleanCommands.js';
+
+const KEEP_LABEL = 'Keep originals';
+const KEEP_TITLE = 'Subtract and Intersection add the result as a new shape and leave both original shapes as they are';
+
+// The "Keep originals" checkbox, shown in the menu, the Assistant and the Shape panel. Every copy
+// follows the setting while it is on screen.
+export function keepToggle(className) {
+  const label = document.createElement('label');
+  label.className = className;
+  label.title = KEEP_TITLE;
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = appState.booleanKeep;
+  box.addEventListener('change', () => setBooleanKeep(box.checked));
+  const stop = subscribe((s, patch) => {
+    if (!box.isConnected && label.dataset.shown) { stop?.(); return; }
+    if (box.isConnected) label.dataset.shown = '1';
+    if ('booleanKeep' in patch) box.checked = s.booleanKeep;
+  });
+  label.append(box, document.createTextNode(` ${KEEP_LABEL} (Subtract, Intersection)`));
+  return label;
+}
 import { setStatus } from './shell.js';
 
 const HOLD_MS = 450;
@@ -152,6 +174,7 @@ function openMenu(btn, focusFirst = false) {
     });
     menu.appendChild(item);
   }
+  menu.appendChild(keepToggle('boolean-keep'));
   const hint = document.createElement('p');
   hint.className = 'boolean-menu-hint';
   hint.textContent = 'The one you pick becomes the button\'s default.';
@@ -233,9 +256,11 @@ function createAssistant() {
       <div class="ba-actions">
         <button type="button" class="mini-btn" data-act="reset" title="Show the shapes as they are again">Reset</button>
         <span class="ba-spacer"></span>
+        <span data-keep></span>
         <button type="button" class="mini-btn" data-act="cancel">Cancel</button>
         <button type="button" class="mini-btn primary" data-act="ok" ${chosen ? '' : 'disabled'}>OK</button>
       </div>`;
+    panel.querySelector('[data-keep]').replaceWith(keepToggle('boolean-keep ba-keep'));
     panel.querySelector('.ba-close').addEventListener('click', close);
     makeDraggable(panel.querySelector('.ba-head'));
     panel.querySelector('[data-act="cancel"]').addEventListener('click', close);

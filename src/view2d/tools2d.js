@@ -10,7 +10,7 @@ import {
 import {
   worldOutline, worldRings, toWorld, toLocal, hitTest, shapesBBox, pathFromWorldPoints, pathFromWorldNodes, isClosed, DEG,
 } from '../core/geometry.js';
-import { flattenNodes } from '../core/pathNodes.js';
+import { flattenNodes, fitFreehand } from '../core/pathNodes.js';
 import { createNodeTool } from './nodeTool.js';
 import { setStatus } from '../ui/shell.js';
 import { canConvertToPath, convertToPath } from '../core/nodeCommands.js';
@@ -44,8 +44,9 @@ export const TOOL_INFO = {
   ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle' },
   polygon: { label: 'Polygon', key: 'N', hint: 'Drag to draw a polygon (Shift: even width and height) · number of sides is in the properties panel' },
   star: { label: 'Star', key: 'S', hint: 'Drag to draw a star (Shift: even width and height) · points and inner size are in the properties panel' },
-  line: { label: 'Line', key: 'L', hint: 'Drag, or click two points, to draw a line (Shift: 15° steps) · Escape cancels' },
+  line: { label: 'Line', key: 'L', hint: 'Click point after point for a line with straight segments · double-click or Enter to finish · click the first point to close and fill · Backspace removes the last point · Shift: 15° steps · a single drag draws one straight line · Escape cancels' },
   text: { label: 'Text', key: 'T', hint: 'Click where the text should start, then type in the panel on the right' },
+  pencil: { label: 'Pencil (freehand)', key: 'F', hint: 'Hold the mouse button down and draw: the stroke becomes a smooth curved path · end where you started to close and fill it · draw slowly for more detail · Escape leaves the tool' },
   pen: { label: 'Pen', key: 'P', hint: 'Click for a corner, drag for a curve · click the first point or double-click to close and fill · Enter keeps it as an open line · Backspace removes the last point' },
 };
 
@@ -383,30 +384,88 @@ export function createTools(view) {
     return [a[0] + len * Math.cos(ang), a[1] + len * Math.sin(ang)];
   }
 
-  function lineDown({ e, world }) {
+  // Click point after point; a drag from the first point draws one straight line and finishes.
+  // Double-click or Enter finishes an open line, clicking the first point closes and fills it,
+  // Backspace removes the last point. Shift keeps each segment to 15° steps.
+  const linePoint = (e, world) => {
     const p = view.snapPoint(world, e);
-    if (draw && !draw.dragging) { finishLine(draw.a, e.shiftKey ? constrainAngle(draw.a, p) : p); return; }
-    draw = { a: p, b: p, dragging: true };
+    return e.shiftKey && draw?.pts.length ? constrainAngle(draw.pts.at(-1), p) : p;
+  };
+
+  function lineDown({ e, world }) {
+    const p = linePoint(e, world);
+    if (!draw) { draw = { pts: [p], cur: p, firstPress: true }; view.requestRender(); return; }
+    const { pts } = draw;
+    if (pts.length >= 3 && screenDist(p, pts[0]) <= 8) { finishLine(true); return; }
+    if (screenDist(p, pts.at(-1)) <= 3) return; // the second click of a double-click
+    pts.push(p);
+    draw.cur = p;
+    view.requestRender();
   }
 
   function lineMove({ e, world }) {
     if (!draw) return;
-    const p = view.snapPoint(world, e);
-    draw.b = e.shiftKey ? constrainAngle(draw.a, p) : p;
+    draw.cur = linePoint(e, world);
     view.requestRender();
   }
 
   function lineUp() {
-    if (!draw || !draw.dragging) return;
-    if (screenDist(draw.a, draw.b) > 4) finishLine(draw.a, draw.b);
-    else draw.dragging = false; // click-click mode: wait for the second point
+    if (!draw?.firstPress) return;
+    draw.firstPress = false;
+    // Pressed, dragged and let go: one straight line, done.
+    if (draw.pts.length === 1 && screenDist(draw.pts[0], draw.cur) > 4) {
+      draw.pts.push(draw.cur);
+      finishLine(false);
+    }
   }
 
-  function finishLine(a, b) {
+  function finishLine(closed) {
+    if (!draw) return;
+    const pts = draw.pts;
     draw = null;
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.1) return;
-    addShape({ type: 'path', ...pathFromWorldPoints([a, b], false, 1), nameKind: 'line' });
+    view.requestRender();
+    if (closed && pts.length >= 3) {
+      addShape({ type: 'path', ...pathFromWorldPoints(pts, true, 1), nameKind: 'path' });
+    } else if (pts.length >= 2 && pts.some((p) => Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) >= 0.1)) {
+      addShape({ type: 'path', ...pathFromWorldPoints(pts, false, 1), nameKind: 'line' });
+    } else return;
     setTool('select');
+  }
+
+  // ---------- pencil tool (freehand) ----------
+  // Hold the button down and draw; on release the stroke is smoothed and fitted with a few curve
+  // nodes (finer when zoomed in). Ending near the start closes and fills it. The tool stays on,
+  // ready for the next stroke.
+  const mmPerPx = () => 1 / Math.max(1e-9, screenDist([0, 0], [1, 0]));
+
+  function pencilDown({ world }) {
+    draw = { stroke: [[...world]] };
+    view.requestRender();
+  }
+
+  function pencilMove({ world }) {
+    if (!draw?.stroke) return;
+    if (screenDist(world, draw.stroke.at(-1)) >= 1.5) {
+      draw.stroke.push([...world]);
+      view.requestRender();
+    }
+  }
+
+  function pencilUp({ world }) {
+    if (!draw?.stroke) return;
+    const stroke = draw.stroke;
+    draw = null;
+    view.requestRender();
+    if (world && screenDist(world, stroke.at(-1)) > 0.5) stroke.push([...world]);
+    let length = 0;
+    for (let k = 1; k < stroke.length; k++) length += screenDist(stroke[k], stroke[k - 1]);
+    if (length < 6) return; // a click, not a stroke
+    const closed = length > 60 && screenDist(stroke[0], stroke.at(-1)) <= 12;
+    const px = mmPerPx();
+    const nodes = fitFreehand(stroke, { step: 2.5 * px, tol: 1.5 * px, closed });
+    if (nodes.length < 2) return;
+    addShape({ type: 'path', ...pathFromWorldNodes(nodes, closed, 1), nameKind: closed ? 'path' : 'line' });
+    setStatus(`Drew a ${closed ? 'closed shape' : 'line'} with ${nodes.length} nodes · Node edit (A) to adjust it`);
   }
 
   // ---------- pen tool ----------
@@ -466,6 +525,7 @@ export function createTools(view) {
     else if (t === 'node') nodeTool.down(ev);
     else if (SHAPE_TOOLS[t]) shapeToolDown(t, ev);
     else if (t === 'line') lineDown(ev);
+    else if (t === 'pencil') pencilDown(ev);
     else if (t === 'pen') penDown(ev);
     else if (t === 'text') textDown(ev);
   }
@@ -485,6 +545,7 @@ export function createTools(view) {
     else if (t === 'node') nodeTool.move(ev);
     else if (SHAPE_TOOLS[t]) shapeToolMove(ev);
     else if (t === 'line') lineMove(ev);
+    else if (t === 'pencil') pencilMove(ev);
     else if (t === 'pen') penMove(ev);
   }
 
@@ -494,6 +555,7 @@ export function createTools(view) {
     else if (t === 'node') nodeTool.up(ev);
     else if (SHAPE_TOOLS[t]) shapeToolUp(t, ev);
     else if (t === 'line') lineUp(ev);
+    else if (t === 'pencil') pencilUp(ev);
     else if (t === 'pen') penUp(ev);
   }
 
@@ -511,6 +573,7 @@ export function createTools(view) {
       }
     }
     if (appState.tool === 'pen' && draw) finishPen(draw.nodes.length >= 3);
+    if (appState.tool === 'line' && draw) finishLine(false);
   }
 
   // Right-click: the node tool's menu on a node or outline; otherwise the menu for the shape(s).
@@ -532,6 +595,15 @@ export function createTools(view) {
   // Returns true when the key was used by the active tool.
   function key(e) {
     if (appState.tool === 'node' && nodeTool.key(e)) return true;
+    if (appState.tool === 'line' && draw) {
+      if (e.key === 'Enter') { finishLine(false); return true; }
+      if (e.key === 'Backspace') {
+        draw.pts.pop();
+        if (!draw.pts.length) draw = null;
+        view.requestRender();
+        return true;
+      }
+    }
     if (appState.tool === 'pen' && draw) {
       if (e.key === 'Enter') { finishPen(false); return true; }
       if (e.key === 'Backspace') { draw.nodes.pop(); if (!draw.nodes.length) draw = null; view.requestRender(); return true; }
@@ -618,7 +690,15 @@ export function createTools(view) {
     if (t === 'node') nodeTool.drawOverlay(ctx, strokeWorld);
     ctx.strokeStyle = ACCENT;
     if (SHAPE_TOOLS[t] && draw) strokeWorld(ctx, worldOutline(previewShape(t)), true);
-    if (t === 'line' && draw) strokeWorld(ctx, [draw.a, draw.b], false);
+    if (t === 'line' && draw) {
+      strokeWorld(ctx, [...draw.pts, draw.cur], false);
+      ctx.fillStyle = ACCENT;
+      draw.pts.forEach((p, i) => {
+        const [x, y] = view.toScreen(p);
+        ctx.beginPath(); ctx.arc(x, y, i === 0 ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+    if (t === 'pencil' && draw?.stroke) strokeWorld(ctx, draw.stroke, false);
     if (t === 'pen' && draw?.nodes.length) {
       const preview = draw.dragging || !cursorWorld ? draw.nodes : [...draw.nodes, { p: cursorWorld, i: null, o: null }];
       strokeWorld(ctx, flattenNodes(preview, false), false);

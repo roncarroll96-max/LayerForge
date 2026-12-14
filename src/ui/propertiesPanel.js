@@ -13,11 +13,11 @@ import { findColor } from '../core/colors.js';
 import { isClosed } from '../core/geometry.js';
 import {
   combineSelected, breakApartSelected,
-  canBreakApart, offsetSelected, alignSelected, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
+  canBreakApart, offsetSelected, alignSelected, centerOnPlate, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
 } from '../core/shapeCommands.js';
 import { CIRCLE_LEVELS } from '../core/circles.js';
 import { setStatus } from './shell.js';
-import { runBoolean } from './booleanTools.js';
+import { runBoolean, keepToggle } from './booleanTools.js';
 import { setLift } from '../core/transform3d.js';
 import { BOOLEAN_OPS, booleanReason } from '../core/booleanCommands.js';
 import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
@@ -137,7 +137,7 @@ export function initPropertiesPanel(body, title) {
     colorRow(appState.currentFilament);
     const p = document.createElement('p');
     p.className = 'hint';
-    p.textContent = 'Pick a drawing tool on the left, or press its key: V select, R rectangle, U rounded, E ellipse, N polygon, S star, L line, P pen.';
+    p.textContent = 'Pick a drawing tool on the left, or press its key: V select, R rectangle, U rounded, E ellipse, N polygon, S star, L line, F pencil (freehand), P pen.';
     body.appendChild(p);
   }
 
@@ -239,7 +239,14 @@ export function initPropertiesPanel(body, title) {
       body.appendChild(info);
     } else if (s.type === 'path' && !isClosed(s)) {
       section('Line');
-      row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; }), { min: 0.1, max: 50 }));
+      // Setting a width on a broken-open shape ends its hairline look: it shows at that width.
+      row(numField('Line width', s.params.strokeWidth || 1, (v) => updateShapes([s.id], (sh) => { sh.params.strokeWidth = v; delete sh.params.hairline; }), { min: 0.1, max: 50 }));
+      if (s.params.hairline) {
+        body.appendChild(Object.assign(document.createElement('p'), {
+          className: 'hint small',
+          textContent: 'Broken open: shown as a thin line while you edit. Close it again (drag one end onto the other, or Join ends) to fill it, or set a line width. In 3D and the 3MF it is still this line width.',
+        }));
+      }
     }
 
     if (s.type === 'text') renderText(s);
@@ -449,6 +456,7 @@ export function initPropertiesPanel(body, title) {
       }
       if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Make each separate piece its own shape (Ctrl+Shift+K)', breakApartSelected));
       buttonGrid(btns);
+      if (shapes.length >= 2) body.appendChild(keepToggle('boolean-keep panel-keep'));
     }
 
     section('Offset');
@@ -548,7 +556,8 @@ export function initPropertiesPanel(body, title) {
       a('Left', 'left', 'Alt+Left'), a('Center', 'hcenter', 'Alt+Page Down'), a('Right', 'right', 'Alt+Right'),
       a('Top', 'top', 'Alt+Up'), a('Middle', 'vcenter', 'Alt+Page Up'), a('Bottom', 'bottom', 'Alt+Down'),
     ], 3);
-    buttonGrid([a('Both centers', 'centers', 'Alt+Home')], 1);
+    buttonGrid([a('By centers', 'centers', 'Alt+Home')], 1);
+    buttonGrid([cmdButton('Center on plate', 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)', centerOnPlate)], 1);
     if (units >= 3) {
       buttonGrid([
         cmdButton('Space across', 'Equal gaps left to right; the outer two stay put', () => distributeSelected('x')),

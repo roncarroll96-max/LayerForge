@@ -8,7 +8,7 @@ import {
 import {
   canConvertToPath, convertToPath, convertSelectedToPath, canSimplify, simplifyShapes, SIMPLIFY_LEVELS,
 } from '../core/nodeCommands.js';
-import { selectionUnits, alignSelected, ALIGN_EDGES } from '../core/shapeCommands.js';
+import { selectionUnits, alignSelected, centerOnPlate, ALIGN_EDGES } from '../core/shapeCommands.js';
 import { showContextMenu } from './contextMenu.js';
 import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommands.js';
 import { runBoolean } from './booleanTools.js';
@@ -67,6 +67,7 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
     ['vcenter', 'Alt+PgUp'], ['bottom', 'Alt+Down'], ['centers', 'Alt+Home']]) {
     items.push({ label: `${ALIGN_EDGES[edge].replace('Align ', '').replace(/^./, (c) => c.toUpperCase())} (${keys})`, run: () => setStatus(alignSelected(edge)) });
   }
+  items.push({ label: 'Center on plate (Shift+Home)', title: 'Move the whole selection to the middle of the build plate, keeping the spacing', run: () => setStatus(centerOnPlate()) });
   // Boolean tools, for two or more shapes.
   if (shapes.length >= 2) {
     const units = booleanUnits();

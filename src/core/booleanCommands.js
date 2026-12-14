@@ -2,8 +2,12 @@
 // An item is a shape or a whole selected group; a group counts as one shape whose outlines are
 // filled with the even-odd rule, so a circle grouped with a smaller circle inside it is a donut.
 // Items keep the order they were selected in: Subtract cuts the second item out of the first.
-import { appState } from './appState.js';
-import { selectionUnitsOf, groupMembers, groupForNewShape, replaceShapes } from './document.js';
+// With appState.booleanKeep on, Subtract and Intersection keep both items and add the result as a
+// new shape on top of them.
+import { appState, setState } from './appState.js';
+import {
+  selectionUnitsOf, groupMembers, groupForNewShape, replaceShapes, changeDoc, setSelection,
+} from './document.js';
 import { isClosed } from './geometry.js';
 import {
   shapePieces, evenOddPieces, mergePieces, subtractPieces, intersectPieces, piecesArea,
@@ -80,6 +84,14 @@ export function booleanBase(op, units) {
   return (op === 'subtractReverse' ? units[1] : units[0]).shapes[0];
 }
 
+// The operations that can keep their originals (Union and Weld always merge).
+export const KEEPS_ORIGINALS = new Set(['subtract', 'subtractReverse', 'intersect']);
+
+export function setBooleanKeep(on) {
+  setState({ booleanKeep: !!on });
+  try { localStorage.setItem('layerforge.booleanKeep', on ? '1' : '0'); } catch { /* private mode */ }
+}
+
 // Run an operation on the selection, as one undo step. Returns a status message.
 export function applyBoolean(op, units = booleanUnits()) {
   const reason = booleanReason(op === 'subtractReverse' ? 'subtract' : op, units);
@@ -101,13 +113,26 @@ export function applyBoolean(op, units = booleanUnits()) {
   const kind = BOOLEAN_OPS[op === 'subtractReverse' ? 'subtract' : op].kind;
   const base = booleanBase(op, units);
   const result = { ...regionFrom(base, pieces, kind), groupId };
-  replaceShapes(allIds, [result]);
+  const keep = appState.booleanKeep && KEEPS_ORIGINALS.has(op);
+  if (keep) {
+    // Leave both items as they are; the result goes just above the topmost of them.
+    changeDoc((d) => {
+      const ids = new Set(allIds);
+      let at = -1;
+      d.shapes.forEach((s, i) => { if (ids.has(s.id)) at = i; });
+      d.shapes.splice(at + 1, 0, result);
+    });
+    setSelection([result.id]);
+  } else {
+    replaceShapes(allIds, [result]);
+  }
+  const kept = keep ? ' · originals kept' : '';
   log.info(`${op}: ${units.length} item(s) -> ${pieces.length} piece(s)`);
   const count = pieces.length > 1 ? ` (${pieces.length} pieces)` : '';
   switch (op) {
     case 'union': return `Boolean Union: ${first.name} + ${second.name} → ${result.name}${count}, color and height from ${base.name}`;
-    case 'intersect': return `Boolean Intersection: kept where ${first.name} and ${second.name} overlap → ${result.name}${count}`;
+    case 'intersect': return `Boolean Intersection: kept where ${first.name} and ${second.name} overlap → ${result.name}${count}${kept}`;
     case 'weld': return `Welded ${allIds.length} shapes into ${result.name}${count}, color and height from ${base.name}`;
-    default: return `Cut ${second.name} out of ${first.name} → ${result.name}${count}. Wrong way round? Ctrl+Z, then select them in the other order or use the Boolean Assistant (Ctrl+B)`;
+    default: return `Cut ${second.name} out of ${first.name} → ${result.name}${count}${kept}. Wrong way round? Ctrl+Z, then select them in the other order or use the Boolean Assistant (Ctrl+B)`;
   }
 }

@@ -118,7 +118,6 @@ async function runExport() {
   try { await export3MF({ setStatus }); } catch (err) { log.error(err); setStatus(`Export failed: ${err.message}`, true); }
 }
 document.getElementById('btnExport').addEventListener('click', runExport);
-document.getElementById('btnExport2').addEventListener('click', runExport);
 
 // Development-only handle for testing from the browser console; not included in built versions.
 if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, export3MF, cad, importer };

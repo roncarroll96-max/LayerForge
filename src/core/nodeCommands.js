@@ -1,7 +1,7 @@
 // Node editing commands for the selected path, plus Convert to path and Join lines.
 // The node tool keeps the selected node indices in appState.nodeSelection.
 import { appState, setState } from './appState.js';
-import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGesture, endGesture, deleteSelected } from './document.js';
+import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGesture, endGesture, deleteSelected, setSelection, getShape } from './document.js';
 import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
 import {
   localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, closeNodes, shapeToLocalNodes,
@@ -271,6 +271,38 @@ export function joinSelectedLines() {
     groupId: null,
     ...pathFromWorldNodes(nodes, false, lines[0].params.strokeWidth || 1),
   };
+  if (lines.some((s) => s.params.hairline)) merged.params.hairline = true;
   replaceShapes(lines.map((s) => s.id), [merged]);
   return `Joined into ${merged.name}`;
+}
+
+// Joins two open lines at the ends you pick: end aEnd of line a (0 = first node, else the last)
+// meets end bEnd of line b, and the two become one line with a single corner node there. The
+// joined line takes over line a's name, color, layer and group, and stays a hairline if either
+// line was one. Returns the joined line (selected, its joint node selected), or null.
+export function joinLineEnds(aId, aEnd, bId, bEnd) {
+  const a = getShape(aId), b = getShape(bId);
+  if (!a || !b || a.id === b.id || a.params.closed || b.params.closed) return null;
+  const world = (s) => localNodes(s).map((n) => ({
+    p: toWorld(s, n.p), i: n.i ? toWorld(s, n.i) : null, o: n.o ? toWorld(s, n.o) : null, smooth: n.smooth,
+  }));
+  const reverse = (nodes) => nodes.slice().reverse().map((n) => ({ ...n, i: n.o, o: n.i }));
+  let an = world(a), bn = world(b);
+  if (an.length < 2 || bn.length < 2) return null;
+  if (aEnd === 0) an = reverse(an);              // a's joining end goes last
+  if (bEnd !== 0) bn = reverse(bn);              // b's joining end goes first
+  const joint = { p: bn[0].p, i: an.at(-1).i, o: bn[0].o, smooth: false };
+  const nodes = [...an.slice(0, -1), joint, ...bn.slice(1)];
+  const merged = {
+    ...structuredClone(a),
+    id: newId(),
+    rotation: 0,
+    restsOn: null,
+    ...pathFromWorldNodes(nodes, false, a.params.strokeWidth || 1),
+  };
+  if (a.params.hairline || b.params.hairline) merged.params.hairline = true;
+  replaceShapes([a.id, b.id], [merged]);
+  setSelection([merged.id]);
+  setState({ nodeSelection: [an.length - 1], nodeContour: 0 });
+  return merged;
 }

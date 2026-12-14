@@ -277,6 +277,99 @@ export function fitClosedRing(ring, tol = 0.05) {
   });
 }
 
+// ---------- freehand strokes ----------
+// A hand-drawn stroke (mm points, as the mouse moved) becomes a few smooth nodes. `step` is the
+// spacing the stroke is evened out to (about 3 screen pixels), `tol` how far the curves may stray
+// from it. The wobble of a hand is smoothed away first; sharp turns (over ~60°) stay corners.
+// closed: the stroke ends where it started, so the result is a loop.
+export function fitFreehand(points, { step = 0.5, tol = 0.3, closed = false } = {}) {
+  // Even spacing, so fast and slow mouse moves count the same.
+  const raw = [];
+  for (const p of points) if (!raw.length || len2(sub2(p, raw.at(-1))) > 1e-6) raw.push(p);
+  if (closed && raw.length > 2) raw.push(raw[0]);
+  if (raw.length < 2) return raw.map((p) => ({ p: [...p], i: null, o: null, smooth: false }));
+  let pts = [raw[0]];
+  let carry = 0;
+  for (let k = 1; k < raw.length; k++) {
+    const a = raw[k - 1], b = raw[k], d = len2(sub2(b, a));
+    let at = step - carry;
+    while (at <= d) {
+      const t = at / d;
+      pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      at += step;
+    }
+    carry = d - (at - step);
+  }
+  if (len2(sub2(raw.at(-1), pts.at(-1))) > step * 0.3) pts.push(raw.at(-1));
+  else pts[pts.length - 1] = raw.at(-1);
+  if (closed) pts.pop(); // the loop's last point is its first
+  const n = pts.length;
+  if (n < 3) return pts.map((p) => ({ p: [...p], i: null, o: null, smooth: false }));
+  // Smooth out the wobble (the ends of an open stroke stay put).
+  for (let pass = 0; pass < 3; pass++) {
+    pts = pts.map((p, k) => {
+      if (!closed && (k === 0 || k === n - 1)) return p;
+      const a = pts[(k - 1 + n) % n], b = pts[(k + 1) % n];
+      return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4];
+    });
+  }
+  // Sharp turns, judged over a few steps either side so a jittery hand doesn't count.
+  const reach = 4;
+  const at = (k) => (closed ? pts[(k + n) % n] : pts[Math.max(0, Math.min(n - 1, k))]);
+  const turn = pts.map((p, k) => {
+    if (!closed && (k < 2 || k > n - 3)) return 0;
+    const a = norm2(sub2(p, at(k - reach))), b = norm2(sub2(at(k + reach), p));
+    return Math.acos(Math.max(-1, Math.min(1, dot2(a, b))));
+  });
+  const LIM = 60 * Math.PI / 180;
+  const corners = [];
+  for (let k = 0; k < n; k++) {
+    if (turn[k] < LIM) continue;
+    let best = true;
+    for (let d = -reach; d <= reach && best; d++) {
+      const j = closed ? (k + d + n) % n : k + d;
+      if (d && j >= 0 && j < n && (turn[j] > turn[k] || (turn[j] === turn[k] && j < k))) best = false;
+    }
+    if (best) corners.push(k);
+  }
+  // Runs between corners (and the ends of an open stroke), each fitted with curves.
+  const segs = [];
+  let breaks;
+  if (closed) breaks = corners.length ? corners : [0];
+  else breaks = [...new Set([0, ...corners, n - 1])].sort((a, b) => a - b);
+  const runs = closed
+    ? breaks.map((a, r) => [a, r + 1 < breaks.length ? breaks[r + 1] : breaks[0] + n])
+    : breaks.slice(0, -1).map((a, r) => [a, breaks[r + 1]]);
+  for (const [a, b] of runs) {
+    const run = [];
+    for (let k = a; k <= b; k++) run.push(pts[k % n]);
+    if (run.length < 2) continue;
+    let t1, t2;
+    if (closed && !corners.length) {
+      const d = norm2(sub2(pts[1], pts[n - 1]));
+      t1 = d; t2 = [-d[0], -d[1]];
+    } else {
+      t1 = endTangent(run, false); t2 = endTangent(run, true);
+    }
+    fitCubic(run, 0, run.length - 1, t1, t2, tol, segs, 0);
+  }
+  if (!segs.length) return [];
+  // Node k starts segment k; its in-handle is the end handle of the segment before it.
+  const near0 = (h, p) => !h || len2(sub2(h, p)) < 1e-9;
+  const isCorner = (p) => corners.some((k) => len2(sub2(pts[k], p)) < 1e-9);
+  const nodes = segs.map((sg, k) => {
+    const prev = k ? segs[k - 1] : closed ? segs.at(-1) : null;
+    const i = prev && !near0(prev.c2, sg.p0) ? [...prev.c2] : null;
+    const o = near0(sg.c1, sg.p0) ? null : [...sg.c1];
+    return { p: [...sg.p0], i, o, smooth: !!(i && o) && !isCorner(sg.p0) };
+  });
+  if (!closed) {
+    const last = segs.at(-1);
+    nodes.push({ p: [...last.p3], i: near0(last.c2, last.p3) ? null : [...last.c2], o: null, smooth: false });
+  }
+  return nodes;
+}
+
 const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const len2 = (a) => Math.hypot(a[0], a[1]);
 const norm2 = (a) => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };

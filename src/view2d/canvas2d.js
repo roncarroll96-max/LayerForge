@@ -243,7 +243,8 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
         ctx.stroke();
       } else {
         ctx.strokeStyle = hex;
-        ctx.lineWidth = Math.max(1, (shape.params.strokeWidth || 1) * cam.scale);
+        // A filled shape broken open shows as a hairline until it's closed again.
+        ctx.lineWidth = shape.params.hairline ? 1.5 : Math.max(1, (shape.params.strokeWidth || 1) * cam.scale);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.stroke();

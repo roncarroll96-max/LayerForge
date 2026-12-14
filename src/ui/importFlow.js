@@ -34,7 +34,7 @@ export function initImport({ setStatus }) {
       } else if (IMAGE_TYPES.test(name) || /^image\//.test(file.type)) {
         const r = await imageImportDialog(file, name);
         if (!r) return setStatus('Import cancelled');
-        added = addImportedShapes(r.shapes, { groupName: baseName(name), groups: r.groups });
+        added = addImportedShapes(r.shapes, { groupName: baseName(name), groups: r.groups, oneColorLayer: true, ...(r.grouped ? {} : { groupName: null, layerName: baseName(name) }) });
       } else if (/\.e3d$/i.test(name)) {
         setStatus(`Reading ${name}…`);
         await paint();

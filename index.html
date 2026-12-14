@@ -85,13 +85,14 @@
         <div class="panel-body" id="propsPanel"></div>
       </div>
       <div class="side-section" data-for="view3d">
-        <div class="panel-header">3D preview</div>
+        <div class="panel-header">3D editing</div>
         <div class="panel-body">
           <div class="sel3d" id="sel3d"></div>
-          <p class="hint">Your design in 3D. Each layer is one slab of the print, stacked bottom to top; where colors overlap at the same height, the shape higher in the list wins. Exploded pulls the layers apart to show how they fit. Click an object to select it and use Move (W), Rotate (E) and Scale (R); drag empty space to orbit, scroll to zoom.</p>
-          <dl class="stats" id="previewStats"></dl>
-          <div id="previewProblems"></div>
-          <button type="button" class="action-btn primary wide" id="btnExport2">Export 3MF</button>
+          <!-- Hidden for now: only the 3D editing controls show in this panel. The stats and problem
+               list are still kept up to date (main.js), and Export 3MF still checks for problems. -->
+          <p class="hint" hidden>Your design in 3D. Each layer is one slab of the print, stacked bottom to top; where colors overlap at the same height, the shape higher in the list wins. Exploded pulls the layers apart to show how they fit. Click an object to select it and use Move (W), Rotate (E) and Scale (R); drag empty space to orbit, scroll to zoom.</p>
+          <dl class="stats" id="previewStats" hidden></dl>
+          <div id="previewProblems" hidden></div>
         </div>
       </div>
     </aside>

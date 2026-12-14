@@ -114,7 +114,7 @@ export function shapesBBox(shapes) {
   const all = [];
   for (const s of shapes) {
     const pts = worldOutline(s);
-    const pad = isClosed(s) ? 0 : (s.params.strokeWidth || 0) / 2;
+    const pad = isClosed(s) || s.params.hairline ? 0 : (s.params.strokeWidth || 0) / 2;
     for (const [x, y] of pts) all.push([x - pad, y - pad], [x + pad, y + pad]);
   }
   return all.length ? bboxOfPoints(all) : null;

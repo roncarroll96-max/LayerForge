@@ -11,12 +11,13 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import {
   setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected,
 } from '../core/document.js';
-import { isShown, isLocked, layerById } from '../core/layers.js';
+import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
 import { hitTest, worldRings, shapesBBox } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
+import { centerOnPlate } from '../core/shapeCommands.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('edit3d');
@@ -421,30 +422,63 @@ export function initEdit3d(viewport, sidePanel) {
     const info = document.createElement('p');
     info.className = 'hint small';
     info.textContent = `${layers.length === 1 ? `Layer ${layers[0]}` : `${layers.length} layers`} · from ${fmt(zMin)} to ${fmt(zMax)} mm`;
-    const label = document.createElement('label');
-    label.className = 'field';
-    label.title = 'How far above its layer\'s base it starts (0 = resting on the layer)';
-    const span = document.createElement('span');
-    span.textContent = 'Lift';
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.step = '0.1';
-    const same = shapes.every((s) => (s.lift || 0) === (shapes[0].lift || 0));
-    input.value = same ? fmt(shapes[0].lift || 0) : '';
-    if (!same) input.placeholder = 'mixed';
-    input.addEventListener('change', () => { if (input.value !== '') setLift(shapes.map((s) => s.id), Number(input.value)); });
-    const unit = document.createElement('span');
-    unit.className = 'unit';
-    unit.textContent = 'mm';
-    label.append(span, input, unit);
+    const ids = shapes.map((s) => s.id);
+    // A number field; empty with "mixed" when the selected shapes differ.
+    const numberRow = (name, values, title, onSet, { step = '0.1', min } = {}) => {
+      const label = document.createElement('label');
+      label.className = 'field';
+      label.title = title;
+      const span = document.createElement('span');
+      span.textContent = name;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = step;
+      if (min !== undefined) input.min = String(min);
+      const same = values.every((v) => v === values[0]);
+      input.value = same ? fmt(values[0]) : '';
+      if (!same) input.placeholder = 'mixed';
+      input.addEventListener('change', () => { if (input.value !== '') onSet(Number(input.value)); });
+      input.addEventListener('keydown', (e) => e.stopPropagation()); // W/E/R etc. are typing here
+      const unit = document.createElement('span');
+      unit.className = 'unit';
+      unit.textContent = 'mm';
+      label.append(span, input, unit);
+      return label;
+    };
+    const thick = numberRow('Thickness', shapes.map((s) => s.thickness),
+      'Typing a thickness gives the shape its own, instead of its layer\'s',
+      (v) => { if (v > 0) setOwnThickness(ids, v); else setStatus('The thickness must be more than 0 mm', true); },
+      { min: 0.05 });
+    const own = shapes.filter((s) => s.ownThickness);
+    const ownNote = document.createElement('p');
+    ownNote.className = 'hint small';
+    ownNote.textContent = !own.length ? 'Thickness from its layer'
+      : own.length === shapes.length ? (shapes.length === 1 ? 'Has its own thickness' : 'All have their own thickness')
+        : `${own.length} of ${shapes.length} have their own thickness`;
+    const useLayer = document.createElement('button');
+    useLayer.type = 'button';
+    useLayer.className = 'action-btn';
+    useLayer.textContent = 'Use the layer\'s thickness';
+    useLayer.title = 'Follow the layer\'s thickness again';
+    useLayer.addEventListener('click', () => setOwnThickness(own.map((s) => s.id), null));
+    const label = numberRow('Lift', shapes.map((s) => s.lift || 0),
+      'How far above its layer\'s base it starts (0 = resting on the layer)', (v) => setLift(ids, v));
     const rest = document.createElement('button');
     rest.type = 'button';
     rest.className = 'action-btn';
     rest.textContent = 'Rest on its layer';
     rest.title = 'Lift 0: sit on the layer\'s base again';
     rest.disabled = shapes.every((s) => !s.lift);
-    rest.addEventListener('click', () => setLift(shapes.map((s) => s.id), 0));
-    sidePanel.append(head, info, label, rest);
+    rest.addEventListener('click', () => setLift(ids, 0));
+    sidePanel.append(head, info, thick, ownNote);
+    if (own.length) sidePanel.append(useLayer);
+    const center = document.createElement('button');
+    center.type = 'button';
+    center.className = 'action-btn';
+    center.textContent = 'Center on plate';
+    center.title = 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)';
+    center.addEventListener('click', () => setStatus(centerOnPlate()));
+    sidePanel.append(label, rest, center);
   }
 
   // ---------- tool buttons and keys ----------
@@ -470,6 +504,7 @@ export function initEdit3d(viewport, sidePanel) {
       else setSelection([]);
       return;
     }
+    if (e.key === 'Home' && e.shiftKey) { e.preventDefault(); setStatus(centerOnPlate()); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
   });
 

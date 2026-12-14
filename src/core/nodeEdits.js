@@ -63,24 +63,27 @@ const hasLength = (nodes) => nodes.length >= 2 && nodes.some((n) => !near(n.p, n
 // shape; more than one makes new shapes in the same group. Selects the first.
 // On a path with several outlines only the edited outline opens: it leaves as new line shapes
 // and the rest of the outlines stay a filled shape.
+// A filled shape that is broken open shows as a hairline (params.hairline) until it is closed
+// again or given a line width, instead of the 1 mm band an open line gets.
 function writeOpenPieces(shape, lists, message) {
   lists = lists.filter(hasLength);
   if (!lists.length) return 'Nothing would be left of this line, so nothing was changed';
   const strokeWidth = shape.params.strokeWidth || 1;
+  const hairline = !!shape.params.closed || !!shape.params.hairline;
   if (contourCount(shape) > 1) {
     const c = activeContour(shape);
     const rest = Array.from({ length: contourCount(shape) }, (_, k) => localNodes(shape, k)).filter((_, k) => k !== c);
-    const made = splitOff(shape, rest, lists, strokeWidth);
+    const made = splitOff(shape, rest, lists, strokeWidth, true);
     setSelection([made[0].id]);
     setState({ nodeSelection: [], nodeContour: 0 });
     return `${message}: it is now a separate line`;
   }
   if (lists.length === 1) {
-    applyNodes(shape, lists[0], { closed: false, strokeWidth });
+    applyNodes(shape, lists[0], { closed: false, strokeWidth, hairline });
     setState({ nodeSelection: [] });
     return message;
   }
-  const made = lineShapes(shape, lists, strokeWidth, true);
+  const made = lineShapes(shape, lists, strokeWidth, true, hairline);
   replaceShapes([shape.id], made);
   setSelection([made[0].id]);
   setState({ nodeSelection: [] });
@@ -88,8 +91,8 @@ function writeOpenPieces(shape, lists, message) {
 }
 
 // New open-line shapes from local node lists of shape. keepName: the first keeps the shape's name.
-function lineShapes(shape, lists, strokeWidth, keepName) {
-  return lists.map((nodes, i) => ({
+function lineShapes(shape, lists, strokeWidth, keepName, hairline = false) {
+  return lists.map((nodes, i) => withHairline({
     id: newId(),
     name: i === 0 && keepName ? shape.name : `${shape.name} line ${i + 1}`,
     type: 'path',
@@ -105,12 +108,17 @@ function lineShapes(shape, lists, strokeWidth, keepName) {
     ...pathFromWorldNodes(nodes.map((n) => ({
       p: toWorld(shape, n.p), i: n.i ? toWorld(shape, n.i) : null, o: n.o ? toWorld(shape, n.o) : null, smooth: n.smooth,
     })), false, strokeWidth),
-  }));
+  }, hairline));
+}
+
+function withHairline(shape, on) {
+  if (on) shape.params.hairline = true;
+  return shape;
 }
 
 // The shape keeps the outlines in rest (still filled); lists become new line shapes after it.
-function splitOff(shape, rest, lists, strokeWidth) {
-  const made = lineShapes(shape, lists, strokeWidth, false);
+function splitOff(shape, rest, lists, strokeWidth, hairline) {
+  const made = lineShapes(shape, lists, strokeWidth, false, hairline);
   const kept = structuredClone(shape);
   const patch = pathPatchFromLocalNodes(shape, rest[0], 0, rest);
   Object.assign(kept, { x: patch.x, y: patch.y, width: patch.width, height: patch.height });
@@ -300,7 +308,7 @@ export function runNodeAction(action, target, extra = {}) {
       const { nodes: cut, idx } = cutAt(nodes, closed, P);
       if (closed && contourCount(shape) > 1) return writeOpenPieces(shape, [breakAt(cut, idx)], 'Opened that outline');
       if (closed) {
-        applyNodes(shape, breakAt(cut, idx), { closed: false, strokeWidth: shape.params.strokeWidth || 1 });
+        applyNodes(shape, breakAt(cut, idx), { closed: false, strokeWidth: shape.params.strokeWidth || 1, hairline: true });
         setState({ nodeSelection: [] });
         return 'Opened the shape here: it is now a line';
       }

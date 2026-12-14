@@ -88,6 +88,32 @@ export function layersFromHeights(shapes, nameFor = (i) => `Layer ${i + 1}`) {
   return layers;
 }
 
+// A traced picture: the backplate (shapes `isPlate` picks) on its own layer and every color on
+// one layer above it, however the colors were raised. A raised color keeps its height as a lift
+// within that layer, so you can sort the colors onto your own layers afterwards.
+export function plateAndColorLayers(shapes, isPlate) {
+  if (!shapes.length) return [];
+  const heights = resolveHeights(shapes);
+  const zOf = (s) => round(heights.get(s.id) ?? s.z ?? 0);
+  const plate = shapes.filter(isPlate);
+  const colors = shapes.filter((s) => !isPlate(s));
+  const layers = [];
+  for (const on of [plate, colors]) {
+    if (!on.length) continue;
+    const base = Math.min(...on.map(zOf));
+    const thickness = mostCommon(on.map((s) => round(s.thickness))) || LAYER_THICKNESS;
+    const layer = makeLayer(`Layer ${layers.length + 1}`, thickness);
+    for (const s of on) {
+      s.layerId = layer.id;
+      s.ownThickness = Math.abs(round(s.thickness) - thickness) > 1e-6 ? s.thickness : null;
+      s.lift = round(zOf(s) - base);
+      s.restsOn = null;
+    }
+    layers.push(layer);
+  }
+  return layers;
+}
+
 function mostCommon(values) {
   const count = new Map();
   for (const v of values) count.set(v, (count.get(v) || 0) + 1);

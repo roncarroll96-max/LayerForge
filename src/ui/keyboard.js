@@ -4,7 +4,7 @@ import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
   undo, redo, groupSelected, ungroupSelected,
 } from '../core/document.js';
-import { combineSelected, breakApartSelected, alignSelected } from '../core/shapeCommands.js';
+import { combineSelected, breakApartSelected, alignSelected, centerOnPlate } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
 import { runBoolean, openBooleanAssistant } from './booleanTools.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
@@ -55,6 +55,7 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
     if (e.key === 'PageUp') { e.preventDefault(); reorderSelected(1); return; }
     if (e.key === 'PageDown') { e.preventDefault(); reorderSelected(-1); return; }
+    if (e.key === 'Home' && e.shiftKey) { e.preventDefault(); setStatus(centerOnPlate()); return; }
     if (e.key === 'Home') { e.preventDefault(); view2d.fitPlate(); return; }
     if (e.key === '#') { setState({ snap: { ...appState.snap, enabled: !appState.snap.enabled } }); return; }
 

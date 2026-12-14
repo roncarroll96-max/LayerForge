@@ -9,7 +9,7 @@ import { shapePieces, silhouettePieces } from '../core/shapeOps.js';
 import { PALETTES } from '../core/palettes.js';
 import { customColors } from '../core/colors.js';
 import { createLogger } from '../core/log.js';
-import { layersFromHeights } from '../core/layers.js';
+import { layersFromHeights, plateAndColorLayers } from '../core/layers.js';
 
 const log = createLogger('import');
 
@@ -143,7 +143,8 @@ export function transformPieces(pieces, { from = [0, 0], to = [0, 0], k = 1 }) {
 // on the bottom layer, its colors on the next), so designs sit side by side on the plate; its shapes
 // then follow those layers' thicknesses, and layers it needs beyond the existing ones are added on
 // top. The returned list carries a `layerNote` for the status line.
-export function addImportedShapes(shapes, { groupName, groups = {} } = {}) {
+// layerName names the new layers when there is no groupName (an import that comes in ungrouped).
+export function addImportedShapes(shapes, { groupName, layerName = groupName, groups = {}, oneColorLayer = false } = {}) {
   if (!shapes.length) return [];
   const temp = { shapes, groups: structuredClone(groups) };
   pruneGroups(temp); // a group needs at least two things inside it
@@ -157,15 +158,18 @@ export function addImportedShapes(shapes, { groupName, groups = {} } = {}) {
     }
   }
   // Layers from the importer's heights: a backplate layer and a color layer above it (one per
-  // height when colors are raised). Imported models on their own go on the active layer.
+  // height when colors are raised). A traced picture (oneColorLayer) always keeps all its colors on
+  // one layer; raised colors are lifted within it. Imported models on their own go on the active layer.
   let newLayers = [];
   let layerNote = '';
   let lastLayerId = null;
   if (shapes.every((s) => s.type === 'mesh')) {
     for (const s of shapes) { s.layerId = appState.doc.activeLayerId; s.ownThickness = s.thickness; }
   } else {
-    newLayers = layersFromHeights(shapes);
-    nameImportLayers(newLayers, shapes, groupName || 'Import');
+    newLayers = oneColorLayer
+      ? plateAndColorLayers(shapes, (s) => BACKPLATE_NAME.test(s.name))
+      : layersFromHeights(shapes);
+    nameImportLayers(newLayers, shapes, layerName || 'Import');
     if (appState.doc.shapes.length) {
       const shared = appState.doc.layers.filter((l) => !l.inlay);
       const placed = [];
@@ -174,7 +178,7 @@ export function addImportedShapes(shapes, { groupName, groups = {} } = {}) {
         const target = shared[i];
         if (!target) return true; // more layers than the project has: add this one on top
         for (const s of shapes) if (s.layerId === nl.id) s.layerId = target.id;
-        placed.push(`${nl.name.replace(`${groupName || 'Import'} `, '')} → ${target.name}`);
+        placed.push(`${nl.name.replace(`${layerName || 'Import'} `, '')} → ${target.name}`);
         if (Math.abs(nl.thickness - target.thickness) > 1e-6) changed.push(`${nl.thickness} → ${target.thickness} mm`);
         lastLayerId = target.id;
         return false;

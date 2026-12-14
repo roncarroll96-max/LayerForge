@@ -356,6 +356,7 @@ export async function imageImportDialog(blob, fileName) {
     'Outlines and holes this close to a circle become perfect circles');
   const pmode = select('Shapes', [['color', 'One per color'], ['piece', 'One per separate piece']], 'color', MODE_TITLE);
   const colors = select('Colors', [['0', 'Auto'], ...Array.from({ length: 15 }, (_, i) => [String(i + 2), String(i + 2)])], '0', 'How many colors to trace');
+  const groupIt = check('Group the result', false, 'Off: every traced shape comes in on its own, ready to sort onto your layers. On: the whole trace is one group (and pieces of one color are grouped too).');
   const dropBg = check('Remove background color', false, 'Leave out the color touching the picture\'s edges most');
   const cleanBlur = check('Clean blurred color edges', true, 'Stop soft edges from turning into thin extra color bands');
   const backplate = check('Add a backplate', false, 'A solid plate under the whole design, with a border');
@@ -370,7 +371,7 @@ export async function imageImportDialog(blob, fileName) {
   const bpThick = numInput('Backplate thickness', 2, { min: 0.05, max: 500 });
   const status = el('p', { className: 'hint small imp-status' });
   const right = el('div', { className: 'imp-right' },
-    width.wrap, heightOut, tmode.wrap, threshold.wrap, keep.wrap, colors.wrap, pmode.wrap, dropBg.wrap, cleanBlur.wrap, backplate.wrap, bpBorder.wrap,
+    width.wrap, heightOut, tmode.wrap, threshold.wrap, keep.wrap, colors.wrap, pmode.wrap, groupIt.wrap, dropBg.wrap, cleanBlur.wrap, backplate.wrap, bpBorder.wrap,
     el('h4', { textContent: 'Outlines' }), curveTol.wrap, speck.wrap, straighten.wrap, circles.wrap, snapEdges.wrap, quality.wrap,
     el('h4', { textContent: '3D' }), thick.wrap, raise.wrap, bpThick.wrap, status);
   body.append(el('div', { className: 'imp-grid' }, left, right));
@@ -475,10 +476,16 @@ export async function imageImportDialog(blob, fileName) {
 
   ok.addEventListener('click', () => {
     if (!traced || busy) return;
-    dlg.finish(tracedShapes(traced, {
+    const out = tracedShapes(traced, {
       W, thickness: thick.read(2), raise: raise.read(0), bpThickness: bpThick.read(2), perPiece: pmode.input.value === 'piece',
       circleTol: CIRCLE_LEVELS[circles.input.value].tol,
-    }));
+    });
+    out.grouped = groupIt.input.checked;
+    if (!out.grouped) {
+      for (const s of out.shapes) s.groupId = null;
+      out.groups = {};
+    }
+    dlg.finish(out);
   });
   const shapes = await result;
   URL.revokeObjectURL(url);

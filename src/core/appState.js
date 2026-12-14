@@ -43,6 +43,9 @@ export const appState = {
   dimOtherLayers: false,  // 2D view: fade shapes that aren't on the active layer
   exploded: { on: false, gap: 10 }, // 3D view: layers pulled apart by `gap` mm (preview only)
   booleanOp: 'assistant', // what the stacked Boolean button does on a plain click
+  // Subtract and Intersection add the result as a new shape and keep both originals (remembered
+  // in this browser).
+  booleanKeep: (() => { try { return localStorage.getItem('layerforge.booleanKeep') === '1'; } catch { return false; } })(),
   booleanPreview: null, // Boolean Assistant: { pieces, colorId, ids } drawn over the 2D view
   keyId: null,          // the key object (last clicked shape); with alignTo 'key' the others line up to it
   silhouette: { border: 2, joinGaps: 0, thickness: 2, keepHoles: false, lift: true }, // last used Silhouette settings
