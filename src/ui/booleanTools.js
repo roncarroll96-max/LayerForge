@@ -253,10 +253,10 @@ function createAssistant() {
         </button>`).join('')}
       </div>
       <p class="ba-hint">Hover a result to preview it on the design. Click to choose, then OK.</p>
+      <span data-keep></span>
       <div class="ba-actions">
         <button type="button" class="mini-btn" data-act="reset" title="Show the shapes as they are again">Reset</button>
         <span class="ba-spacer"></span>
-        <span data-keep></span>
         <button type="button" class="mini-btn" data-act="cancel">Cancel</button>
         <button type="button" class="mini-btn primary" data-act="ok" ${chosen ? '' : 'disabled'}>OK</button>
       </div>`;
