@@ -15,6 +15,7 @@ import { initPanelResize } from './ui/panelResize.js';
 import { initPanelTabs } from './ui/panelTabs.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
+import { initRecovery } from './io/recovery.js';
 import { initKeyboard } from './ui/keyboard.js';
 import { initImport } from './ui/importFlow.js';
 import { export3MF } from './ui/exportFlow.js';
@@ -39,6 +40,7 @@ initPanelTabs(document.querySelector('.panel-right'));
 initPaletteBar();
 const importer = initImport({ setStatus });
 const fileCommands = initFileMenu({ setStatus, onImport: importer.open });
+initRecovery({ setStatus });
 initKeyboard({ fileCommands, view2d });
 
 restoreInstalledFonts(); // no prompt: only if permission was given before
