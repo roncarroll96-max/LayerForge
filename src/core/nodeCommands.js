@@ -26,9 +26,16 @@ export const editNodes = (shape) => localNodes(shape, activeContour(shape));
 
 // Write edited local nodes of the active outline back to the shape (its box follows the new
 // outline). contours (optional) replaces every outline at once.
+// A line that closes becomes a shape: one still named automatically ("Line 3") is renamed to the
+// next free "Path" name. Names the user typed stay.
+const AUTO_LINE_NAME = /^Line \d+$/;
+export const closedName = (s) => (AUTO_LINE_NAME.test(s.name) ? nextName('path') : s.name);
+
 export function applyNodes(shape, nodes, extra = {}, options, contours = null) {
   const patch = pathPatchFromLocalNodes({ ...shape, params: { ...shape.params, ...extra } }, nodes, activeContour(shape), contours);
+  const name = extra.closed && !shape.params.closed ? closedName(shape) : shape.name;
   updateShapes([shape.id], (s) => {
+    s.name = name;
     s.x = patch.x; s.y = patch.y; s.width = patch.width; s.height = patch.height;
     s.params.nodes = patch.nodes;
     if (patch.more.length) s.params.more = patch.more; else delete s.params.more;
@@ -316,6 +323,7 @@ export function joinLineEnds(aId, aEnd, bId, bEnd, { close = false } = {}) {
     restsOn: null,
     ...pathFromWorldNodes(nodes, close, a.params.strokeWidth || 1),
   };
+  if (close) merged.name = closedName(a);
   if (!close && (a.params.hairline || b.params.hairline)) merged.params.hairline = true;
   replaceShapes([a.id, b.id], [merged]);
   setSelection([merged.id]);

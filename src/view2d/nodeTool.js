@@ -270,7 +270,7 @@ export function createNodeTool(view) {
       const shape = editablePath();
       const t = drag.joining;
       const merged = shape && joinLineEnds(shape.id, drag.end, t.id, t.end, { close: !!drag.closeToo });
-      if (merged && drag.closeToo) setStatus(`Connected ${shape.name} to ${t.name} and closed the gap: one closed, filled shape (Ctrl+Z to undo)`);
+      if (merged && drag.closeToo) setStatus(`Connected ${shape.name} to ${t.name} and closed the gap: ${merged.name} is one closed, filled shape (Ctrl+Z to undo)`);
       else if (merged) setStatus(`Connected ${shape.name} to ${t.name}: they are one line now · drag its other end onto the last free end to close it (Ctrl+Z to undo)`);
       view.setHint(hint());
     } else if (drag?.kind === 'nodes' && drag.joining) {
@@ -282,7 +282,7 @@ export function createNodeTool(view) {
         joined.smooth = false;
         applyNodes(shape, closed, { closed: true });
         setNodeSel([0]);
-        setStatus(`Joined the ends: ${shape.name} is now a closed, filled shape (Ctrl+Z to undo)`);
+        setStatus(`Joined the ends: ${editablePath()?.name || shape.name} is now a closed, filled shape (Ctrl+Z to undo)`);
       }
       view.setHint(hint());
     }
