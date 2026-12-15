@@ -9,10 +9,10 @@ import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected,
+  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes,
 } from '../core/document.js';
 import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
-import { hitTest, worldRings, shapesBBox } from '../core/geometry.js';
+import { hitTest, worldRings, shapesBBox, canShell, shellOf, shellLayers } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
@@ -479,6 +479,99 @@ export function initEdit3d(viewport, sidePanel) {
     center.title = 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)';
     center.addEventListener('click', () => setStatus(centerOnPlate()));
     sidePanel.append(label, rest, center);
+    renderShell(shapes);
+  }
+
+  // ---------- shell ----------
+  // Pick a wall thickness and the face to leave open, then Shell hollows the selection out (see
+  // geometry.js: shape.shell). Once shelled, changing the settings updates it straight away.
+  const shellDraft = { wall: 1.2, open: 'top' };
+  const OPEN_LABELS = { top: 'Top (open box)', bottom: 'Bottom (open underneath)', none: 'None (closed, hollow inside)' };
+
+  function renderShell(shapes) {
+    const head = document.createElement('div');
+    head.className = 'sel3d-section';
+    head.textContent = 'Shell';
+    sidePanel.appendChild(head);
+    if (!shapes.every(canShell)) {
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small',
+        textContent: shapes.some((s) => s.type === 'mesh') ? 'Imported models can\'t be shelled.' : 'Open lines can\'t be shelled: close them first.',
+      }));
+      return;
+    }
+    const ids = shapes.map((s) => s.id);
+    const shelled = shapes.filter(shellOf);
+    const all = shelled.length === shapes.length;
+    const cur = all ? shelled[0].shell : shellDraft;
+    // Shelled: edits apply at once (one undo step each). Not yet: they set up the Shell button.
+    const set = (patch) => {
+      Object.assign(shellDraft, patch);
+      if (all) updateShapes(ids, (s) => { s.shell = { ...s.shell, ...patch }; });
+      else renderSidePanel();
+    };
+
+    const label = document.createElement('label');
+    label.className = 'field';
+    label.title = 'How thick the walls, floor and ceiling are';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = '0.1';
+    input.min = '0.1';
+    const sameWall = shelled.every((s) => s.shell.wall === cur.wall);
+    input.value = all && !sameWall ? '' : fmt(cur.wall);
+    if (all && !sameWall) input.placeholder = 'mixed';
+    input.addEventListener('change', () => {
+      const v = Number(input.value);
+      if (v > 0) set({ wall: v }); else setStatus('The wall must be more than 0 mm', true);
+    });
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    label.append(Object.assign(document.createElement('span'), { textContent: 'Wall' }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: 'mm' }));
+
+    const openLabel = document.createElement('label');
+    openLabel.className = 'field';
+    openLabel.title = 'The face left off, as the object is designed (face-down printing turns it over)';
+    const sel = document.createElement('select');
+    sel.className = 'palette-select';
+    for (const [v, t] of Object.entries(OPEN_LABELS)) sel.add(new Option(t, v));
+    sel.value = cur.open;
+    sel.addEventListener('change', () => set({ open: sel.value }));
+    sel.addEventListener('keydown', (e) => e.stopPropagation());
+    openLabel.append(Object.assign(document.createElement('span'), { textContent: 'Open' }), sel);
+    sidePanel.append(label, openLabel);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = all ? 'action-btn' : 'action-btn primary';
+    btn.textContent = all ? 'Remove shell' : shelled.length ? 'Shell all' : 'Shell';
+    btn.title = all ? 'Make it solid again' : 'Hollow it out with these settings';
+    btn.addEventListener('click', () => {
+      if (all) {
+        updateShapes(ids, (s) => { delete s.shell; });
+        setStatus(`${shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`}: solid again`);
+      } else {
+        const w = Number(input.value) > 0 ? Number(input.value) : shellDraft.wall;
+        shellDraft.wall = w;
+        updateShapes(ids, (s) => { s.shell = { wall: w, open: shellDraft.open }; });
+        setStatus(`Shelled ${shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`}: ${fmt(w)} mm walls, ${shellDraft.open === 'none' ? 'closed' : `open at the ${shellDraft.open}`} (Ctrl+Z to undo)`);
+      }
+    });
+    sidePanel.appendChild(btn);
+
+    // Shapes too thin for the walls stay solid: say so.
+    const wall = all ? cur.wall : shellDraft.wall;
+    const open = all ? cur.open : shellDraft.open;
+    const solid = shapes.filter((s) => !shellLayers({ wall, open }, s.thickness));
+    if (solid.length) {
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small warn-text',
+        textContent: `${solid.length === shapes.length ? 'It is' : `${solid.length} of these are`} too thin for ${fmt(wall)} mm ${open === 'none' ? 'floor and ceiling' : open === 'top' ? 'floor' : 'ceiling'}, so ${solid.length === 1 ? 'it stays' : 'they stay'} solid. Use a thinner wall or a thicker object.`,
+      }));
+    } else if (all) {
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small', textContent: 'Parts narrower than two walls stay solid.',
+      }));
+    }
   }
 
   // ---------- tool buttons and keys ----------

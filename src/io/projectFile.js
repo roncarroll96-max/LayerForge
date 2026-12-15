@@ -102,6 +102,9 @@ export function parseProject(text, fileName = 'Untitled') {
           join: s.stroke.join === 'round' ? 'round' : 'sharp',
         },
       } : {}),
+      ...(s.shell && Number.isFinite(s.shell.wall) && s.shell.wall > 0 ? {
+        shell: { wall: s.shell.wall, open: ['bottom', 'none'].includes(s.shell.open) ? s.shell.open : 'top' },
+      } : {}),
     });
   }
   // Drop links to shapes that didn't load.

@@ -26,6 +26,8 @@ export function modelShapes({ forExport = false } = {}) {
 
 function faceDown(s, total) {
   const z = total - (s.z + s.thickness);
+  // Turned over, a shell open at the top is open at the bottom.
+  if (s.shell) s = { ...s, shell: { ...s.shell, open: { top: 'bottom', bottom: 'top' }[s.shell.open] || s.shell.open } };
   if (s.type === 'rect' || s.type === 'ellipse') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0) };
   if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
   const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();

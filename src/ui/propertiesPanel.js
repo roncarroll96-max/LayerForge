@@ -11,7 +11,7 @@ import {
 import { askDeleteLayer } from './layerDialogs.js';
 import { findColor, customColors, colorHex } from '../core/colors.js';
 import { PALETTES } from '../core/palettes.js';
-import { isClosed, isFilled, hasLine, lineColorId, DEFAULT_LINE } from '../core/geometry.js';
+import { isClosed, isFilled, hasLine, lineColorId, shellOf, DEFAULT_LINE } from '../core/geometry.js';
 import { icon } from './icons.js';
 import {
   combineSelected, breakApartSelected,
@@ -44,7 +44,7 @@ export function initPropertiesPanel(body, title) {
   function render() {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '') + ':' + (s.lift || 0)
-      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '')).join('|') || 'none')
+      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '')).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
       + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
@@ -866,6 +866,21 @@ export function initPropertiesPanel(body, title) {
   function renderHeight(shapes) {
     section('3D');
     const ids = shapes.map((s) => s.id);
+    // Shelled shapes (set up in the 3D view's panel): what they are, and a way back to solid.
+    const shelled = shapes.filter(shellOf);
+    if (shelled.length) {
+      const sh = shelled[0].shell;
+      const same = shelled.every((s) => s.shell.wall === sh.wall && s.shell.open === sh.open);
+      const what = same ? `${fmt(sh.wall)} mm walls, ${sh.open === 'none' ? 'closed (hollow inside)' : `open at the ${sh.open}`}` : 'different settings';
+      host.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small',
+        textContent: `${shelled.length === shapes.length ? (shapes.length === 1 ? 'Shelled' : 'All shelled') : `${shelled.length} of ${shapes.length} shelled`}: ${what}. Change it in the 3D view.`,
+      }));
+      buttonGrid([cmdButton('Remove shell', 'Make it solid again', () => {
+        updateShapes(shelled.map((s) => s.id), (s) => { delete s.shell; });
+        return 'Solid again';
+      })], 1);
+    }
     const layerIds = new Set(shapes.map((s) => s.layerId));
     const wrap = document.createElement('label');
     wrap.className = 'field wide';

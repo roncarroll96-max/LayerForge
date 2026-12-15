@@ -36,11 +36,29 @@ export function lineReach(s) {
   return align === 'inside' ? 0 : align === 'outside' ? width : width / 2;
 }
 
-// The fill and line settings of `from`, copied onto `to` (for commands that remake a shape).
+// The fill, line and shell settings of `from`, copied onto `to` (for commands that remake a shape).
 export function copyStyle(from, to) {
   if (styleable(from) && from.noFill) to.noFill = true; else delete to.noFill;
   if (hasLine(from)) to.stroke = { ...from.stroke }; else delete to.stroke;
+  if (shellOf(from)) to.shell = { ...from.shell }; else delete to.shell;
   return to;
+}
+
+// ---------- shell (3D) ----------
+// shape.shell = { wall (mm), open: 'top' | 'bottom' | 'none' } hollows the shape out in 3D like a
+// CAD shell: walls of that thickness around the outline, a floor and/or a ceiling of the same
+// thickness, and the open face left off ('none' leaves a closed, hollow inside). Parts narrower
+// than two walls stay solid. Closed flat shapes only (not imported models).
+export const canShell = (s) => isClosed(s) && s.type !== 'mesh';
+export const shellOf = (s) => (canShell(s) && s.shell?.wall > 0 ? s.shell : null);
+export const SHELL_OPEN = ['top', 'bottom', 'none'];
+
+// The floor and ceiling heights of a shelled shape of thickness t, or null when the walls would
+// fill it completely (then it stays solid).
+export function shellLayers(shell, t) {
+  const floor = shell.open === 'bottom' ? 0 : shell.wall;
+  const ceiling = shell.open === 'top' ? 0 : shell.wall;
+  return floor + ceiling < t - 1e-4 ? { floor, ceiling } : null;
 }
 
 // Outline in local coordinates (centred, unrotated).

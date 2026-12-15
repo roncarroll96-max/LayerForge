@@ -5,8 +5,8 @@ import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
-import { localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces } from '../core/geometry.js';
-import { shapePieces, shapeParts, subtractPieces, mergePieces, piecesArea } from '../core/shapeOps.js';
+import { localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers } from '../core/geometry.js';
+import { shapePieces, shapeParts, subtractPieces, mergePieces, piecesArea, growPieces } from '../core/shapeOps.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
@@ -281,6 +281,27 @@ function areasOverlap(a, b) {
   }
 }
 
+// A shelled shape (see geometry.js: shape.shell) as height bands, per color it prints: a floor
+// and a ceiling of the full area (whichever the shell keeps), and between them only the walls, the
+// area less the area grown inward by the wall thickness. Returns [] when nothing is hollow (the
+// inside is narrower than two walls), so the shape is built solid.
+function shellItems(s, base, wall, { floor, ceiling }) {
+  const parts = isClosed(s) && (isFilled(s) || hasLine(s)) ? shapeParts(s) : [];
+  const total = shapePieces(s);
+  const inner = growPieces(total, -wall, 'sharp');
+  if (!total.length || piecesArea(inner) < 0.01) return [];
+  const out = [];
+  const z0 = base.z0, z1 = base.z1;
+  for (const part of parts) {
+    const ring = subtractPieces(part.pieces, inner);
+    const band = (a, b, pieces) => { if (b - a > EPS && pieces.length) out.push({ ...base, z0: a, z1: b, colorId: part.colorId, pieces, parts: true }); };
+    band(z0, z0 + floor, part.pieces);
+    band(z0 + floor, z1 - ceiling, ring);
+    band(z1 - ceiling, z1, part.pieces);
+  }
+  return out;
+}
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
@@ -298,6 +319,18 @@ function buildModel(shapes, quality) {
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
+    const shell = shellOf(s);
+    const layers = shell && shellLayers(shell, s.thickness);
+    if (layers) {
+      try {
+        const n = items.length;
+        items.push(...shellItems(s, base, shell.wall, layers));
+        if (items.length > n) continue;
+      } catch (err) {
+        problems.push({ id: s.id, name: s.name, message: `could not be shelled: ${err.message || 'its outline may cross itself'}` });
+        continue;
+      }
+    }
     if (!isClosed(s) || (isFilled(s) && !hasLine(s))) { items.push({ ...base, colorId: s.colorId }); continue; }
     // Unfilled or lined: one item per color it prints (fill, then the line on top). An unfilled
     // shape prints only its line, a thin wall; a guide (no fill, no line) prints nothing.

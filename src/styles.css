@@ -469,3 +469,5 @@ body.drop-hot::after {
 .sel3d-title { font-weight: 600; color: var(--accent-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sel3d .field { display: flex; align-items: center; gap: 6px; }
 .sel3d .field input { width: 80px; }
+.sel3d .field .palette-select { flex: 1; min-width: 0; }
+.sel3d-section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; }
