@@ -24,12 +24,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 #app {
   display: grid;
   height: 100vh;
-  grid-template-columns: var(--left-w, 280px) minmax(0, 1fr) var(--right-w, 280px);
+  grid-template-columns: minmax(0, 1fr) var(--right-w, 300px);
   grid-template-rows: 48px 1fr 44px;
   grid-template-areas:
-    "top top top"
-    "left work right"
-    "bottom bottom bottom";
+    "top top"
+    "work right"
+    "bottom bottom";
 }
 
 /* ---------- Top bar ---------- */
@@ -86,7 +86,6 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 
 /* ---------- Side panels ---------- */
 .panel { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-.panel-left { grid-area: left; border-right: 1px solid var(--line); position: relative; min-width: 0; }
 /* The drag edges on the side panels (panelResize.js). */
 .panel-resizer.right { right: auto; left: -4px; }
 .panel-resizer { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 5; touch-action: none; }
@@ -96,6 +95,20 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 body.resizing-panel { cursor: col-resize; user-select: none; }
 body.resizing-panel canvas { pointer-events: none; }
 .panel-right { grid-area: right; border-left: 1px solid var(--line); position: relative; min-width: 0; }
+/* Properties | Layers tabs at the top of the right-hand panel (panelTabs.js). */
+.panel-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; flex-shrink: 0; }
+.panel-tab {
+  background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  padding: 11px 10px 9px; color: var(--text-dim); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.panel-tab:hover { color: var(--text); }
+.panel-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.panel-tab:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.tab-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.tab-page[hidden] { display: none; }
+.tab-page > .side-section:not([hidden]) { flex: 1; }
+.props-title { padding: 12px 12px 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.props-title:empty { display: none; }
 .panel-header {
   padding: 10px 12px;
   font-weight: 600;

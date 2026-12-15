@@ -200,7 +200,7 @@ export function initPropertiesPanel(body, title) {
 
   function renderSelection(shapes) {
     const one = shapes.length === 1 ? shapes[0] : null;
-    title.textContent = 'Properties';
+    title.textContent = ''; // the Properties tab says it already
     const kinds = new Set(shapes.map((s) => kindLabel(s)));
     host.appendChild(Object.assign(document.createElement('div'), {
       className: 'props-kind', textContent: one ? kindLabel(one) : `${shapes.length} shapes${kinds.size === 1 ? ` · ${[...kinds][0]}` : ''}`,

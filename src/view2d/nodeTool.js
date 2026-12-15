@@ -498,6 +498,7 @@ export function createNodeTool(view) {
       ctx.restore();
     }
     if (drag?.kind === 'marquee') {
+      const [ax, ay] = view.toScreen(drag.a), [bx, by] = view.toScreen(drag.b);
       ctx.fillStyle = 'rgba(240,138,36,0.08)';
       ctx.strokeStyle = ACCENT;
       ctx.setLineDash([4, 3]);

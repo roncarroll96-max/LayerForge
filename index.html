@@ -40,12 +40,6 @@
       <button type="button" class="action-btn primary" id="btnExport" title="Export a multi-color 3MF for OrcaSlicer, ElegooSlicer or Bambu Studio (one part per filament color)">Export 3MF</button>
     </header>
 
-    <aside class="panel panel-left" aria-label="Objects">
-      <div class="panel-header">Objects</div>
-      <div class="panel-toolbar" id="objectsToolbar"></div>
-      <div class="panel-body objects-body" id="objectsList"></div>
-    </aside>
-
     <main class="workspace">
       <section class="view" data-view="design2d" aria-label="2D design view">
         <canvas id="canvas2d"></canvas>
@@ -79,13 +73,18 @@
       </section>
     </main>
 
-    <aside class="panel panel-right" aria-label="Tool options">
+    <aside class="panel panel-right" aria-label="Properties and layers">
+      <div class="panel-tabs" role="tablist" aria-label="Panels">
+        <button type="button" role="tab" class="panel-tab" data-panel-tab="props" id="tabProps" aria-controls="pageProps" title="Settings for what is selected (Ctrl+1)">Properties</button>
+        <button type="button" role="tab" class="panel-tab" data-panel-tab="layers" id="tabLayers" aria-controls="pageLayers" title="Layers and the objects on them (Ctrl+2)">Layers</button>
+      </div>
+      <div class="tab-page" data-panel-page="props" id="pageProps" role="tabpanel" aria-labelledby="tabProps">
       <div class="side-section" data-for="design2d">
-        <div class="panel-header" id="propsTitle">Properties</div>
+        <div class="props-title" id="propsTitle"></div>
         <div class="panel-body" id="propsPanel"></div>
       </div>
       <div class="side-section" data-for="view3d">
-        <div class="panel-header">3D editing</div>
+        <div class="props-title">3D editing</div>
         <div class="panel-body">
           <div class="sel3d" id="sel3d"></div>
           <!-- Hidden for now: only the 3D editing controls show in this panel. The stats and problem
@@ -94,6 +93,14 @@
           <dl class="stats" id="previewStats" hidden></dl>
           <div id="previewProblems" hidden></div>
         </div>
+      </div>
+      <div class="side-section" data-for="revolve">
+        <p class="hint panel-body">Nothing to set here yet: Revolve / Sweep is still to come. The Layers tab lists your objects.</p>
+      </div>
+      </div>
+      <div class="tab-page" data-panel-page="layers" id="pageLayers" role="tabpanel" aria-labelledby="tabLayers" hidden>
+        <div class="panel-toolbar" id="objectsToolbar"></div>
+        <div class="panel-body objects-body" id="objectsList"></div>
       </div>
     </aside>
 

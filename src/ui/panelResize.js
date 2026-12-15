@@ -1,12 +1,11 @@
-// Drag edges on the side panels: the Objects panel's right edge and the Tool options panel's
-// left edge. Drag to make a panel wider or narrower, double-click for the standard width, or
+// Drag edges on the side panels (now only the right-hand Properties | Layers panel's left edge). Drag to make a panel wider or narrower, double-click for the standard width, or
 // focus the edge and use the arrow keys. Widths are remembered in this browser (a view setting,
 // not part of the project). The design view in the middle always keeps at least MIN_WORK px.
-const DEFAULT = 280;
 const MIN = 180;
 const MIN_WORK = 320;
 
-export function initPanelResize(app, { panel, side, key, label }) {
+export function initPanelResize(app, { panel, side, key, label, standard = 280 }) {
+  const DEFAULT = standard;
   const cssVar = side === 'left' ? '--left-w' : '--right-w';
   const other = document.querySelector(side === 'left' ? '.panel-right' : '.panel-left');
   const max = () => {
