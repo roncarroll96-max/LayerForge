@@ -47,14 +47,24 @@ export function createViewport(container, plate) {
     });
   }
 
-  new ResizeObserver(() => {
+  // Fill the container at the screen's current scale. The canvas is stretched to the container
+  // by CSS, so it always covers the whole view; the scale is read again on every resize and
+  // whenever it changes (browser zoom, Windows display scaling, moving to another monitor), so
+  // the picture stays sharp and the right size.
+  function fit() {
     const w = container.clientWidth, h = container.clientHeight;
     if (!w || !h) return;
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     requestRender();
-  }).observe(container);
+  }
+  new ResizeObserver(fit).observe(container);
+  (function watchScale() {
+    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    mq.addEventListener('change', () => { fit(); watchScale(); }, { once: true });
+  })();
 
   function setParts(parts, colorLookup) {
     for (const child of partsGroup.children) {
