@@ -4,12 +4,13 @@
 import { readSVG, buildSVGShapes } from '../io/svgImport.js';
 import { parsePathData } from '../io/svgPath.js';
 import {
-  piecesFromRings, mergePieces, subtractPieces, intersectPieces, growPieces, piecesArea, shapePieces,
+  piecesFromRings, mergePieces, subtractPieces, intersectPieces, growPieces, piecesArea, shapePieces, outlinePieces,
 } from '../core/shapeOps.js';
 import {
   importColor, regionShape, fitScale, splitIntoPieces, backingFor, readingOrder, pieceGroup,
 } from '../io/importCommon.js';
 import { findColor, customColors } from '../core/colors.js';
+import { copyStyle } from '../core/geometry.js';
 import { PALETTES } from '../core/palettes.js';
 import { appState } from '../core/appState.js';
 import { DEFAULT_BASE_THICKNESS } from '../core/document.js';
@@ -202,8 +203,8 @@ export async function svgImportDialog(text, fileName) {
     const tol = CIRCLE_LEVELS[svgCircles.input.value].tol;
     if (tol > 0) {
       shapes = shapes.map((sh) => {
-        const { pieces, count } = roundNearCircles(shapePieces(sh), tol);
-        return count ? regionShape(pieces, { name: sh.name, colorId: sh.colorId, z: sh.z, thickness: sh.thickness }) : sh;
+        const { pieces, count } = roundNearCircles(outlinePieces(sh), tol);
+        return count ? copyStyle(sh, regionShape(pieces, { name: sh.name, colorId: sh.colorId, z: sh.z, thickness: sh.thickness })) : sh;
       });
     }
     if (m === 'piece') ({ shapes, groups } = splitIntoPieces(shapes));

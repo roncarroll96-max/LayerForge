@@ -5,9 +5,9 @@ import {
   selectedShapes, replaceShapes, insertShapesBelow, updateShapes, newId, nextName, setSelection,
   beginGesture, endGesture, topGroupId, changeDoc, resolveHeights, groupForNewShape, DEFAULT_BASE_THICKNESS,
 } from './document.js';
-import { regionFromWorldPieces, shapesBBox, isClosed } from './geometry.js';
+import { regionFromWorldPieces, shapesBBox, isClosed, copyStyle } from './geometry.js';
 import {
-  shapePieces, offsetPieces, silhouettePieces,
+  shapePieces, outlinePieces, offsetPieces, silhouettePieces,
 } from './shapeOps.js';
 import { createLogger } from './log.js';
 import { makeLayer } from './layers.js';
@@ -59,8 +59,8 @@ export function breakApartSelected() {
   const made = [];
   beginGesture(); // all shapes break apart in one undo step
   for (const s of shapes) {
-    const pieces = shapePieces(s);
-    const parts = pieces.map((pc, i) => ({ ...regionFrom(s, [pc], 'region'), name: `${s.name} ${i + 1}` }));
+    const pieces = outlinePieces(s);
+    const parts = pieces.map((pc, i) => copyStyle(s, { ...regionFrom(s, [pc], 'region'), name: `${s.name} ${i + 1}` }));
     replaceShapes([s.id], parts);
     made.push(...parts);
   }
@@ -118,7 +118,7 @@ export function makeCircleSelected() {
   const ids = [];
   beginGesture();
   for (const s of shapes) {
-    const pieces = shapePieces(s);
+    const pieces = outlinePieces(s);
     if (!pieces.length) continue;
     const main = pieces.reduce((a, b) => (Math.abs(area(b.outer)) > Math.abs(area(a.outer)) ? b : a));
     const fc = bestCircle(main.outer);
@@ -136,7 +136,7 @@ export function makeCircleSelected() {
       ids.push(s.id);
     } else {
       const rounded = holes.map((h) => { const hc = nearCircle(h, 0.08); return hc ? circleRing(hc.cx, hc.cy, hc.r, -1) : h; });
-      const r = regionFrom(s, [{ outer: circleRing(fc.cx, fc.cy, fc.r, 1), holes: rounded }], 'region');
+      const r = copyStyle(s, regionFrom(s, [{ outer: circleRing(fc.cx, fc.cy, fc.r, 1), holes: rounded }], 'region'));
       r.name = s.name;
       replaceShapes([s.id], [r]);
       ids.push(r.id);
@@ -157,10 +157,10 @@ export function roundCirclesSelected(tol) {
   const made = [];
   beginGesture();
   for (const s of shapes) {
-    const { pieces, count } = roundNearCircles(shapePieces(s), tol);
+    const { pieces, count } = roundNearCircles(outlinePieces(s), tol);
     if (!count) { made.push(s.id); continue; }
     total += count;
-    const r = regionFrom(s, pieces, 'region');
+    const r = copyStyle(s, regionFrom(s, pieces, 'region'));
     r.name = s.name;
     replaceShapes([s.id], [r]);
     made.push(r.id);
@@ -168,6 +168,44 @@ export function roundCirclesSelected(tol) {
   endGesture();
   setSelection(made);
   return total ? `Made ${total} near-circle${total > 1 ? 's' : ''} perfect` : 'No outlines close enough to a circle were found; try a looser setting or Make circle';
+}
+
+// ---------- flip ----------
+// A shape's outline mirrored left-right in its own frame (before rotation). Rectangles, ellipses,
+// polygons and stars are already symmetric that way; paths and regions mirror their points.
+const mirrorPt = (p) => (p ? [-p[0], p[1]] : p);
+function mirrorLocalX(sh) {
+  const p = sh.params;
+  if (sh.type === 'path') {
+    const flipNodes = (list) => list.map((n) => ({ ...n, p: mirrorPt(n.p), i: mirrorPt(n.i), o: mirrorPt(n.o) }));
+    if (Array.isArray(p.nodes)) p.nodes = flipNodes(p.nodes);
+    else if (p.pts) p.pts = p.pts.map(mirrorPt);
+    if (p.more) p.more = p.more.map(flipNodes);
+  } else if (sh.type === 'region') {
+    const ring = (r) => r.map(mirrorPt).reverse(); // reversed so outers and holes keep their turning direction
+    p.pieces = p.pieces.map((pc) => ({ outer: ring(pc.outer), holes: (pc.holes || []).map(ring) }));
+  }
+}
+
+const normAngle = (a) => { a = ((a % 360) + 360) % 360; return a > 180 ? a - 360 : a; };
+
+// Flip the selection left-right ('h') or upside down ('v') about the middle of its box, in one
+// undo step. Mirroring a shape in its own frame and turning the rotation the other way mirrors it
+// in the world; upside down is the same plus a half turn.
+export function flipSelected(axis) {
+  const all = inStackOrder();
+  if (!all.length) return 'Select a shape first';
+  const shapes = all.filter((s) => s.type !== 'text' && s.type !== 'mesh');
+  if (!shapes.length) return 'Text and imported models can\'t be flipped (convert text to a shape first)';
+  const b = shapesBBox(shapes);
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  updateShapes(shapes.map((s) => s.id), (sh) => {
+    mirrorLocalX(sh);
+    if (axis === 'h') { sh.x = 2 * cx - sh.x; sh.rotation = normAngle(-(sh.rotation || 0)); }
+    else { sh.y = 2 * cy - sh.y; sh.rotation = normAngle(180 - (sh.rotation || 0)); }
+  });
+  const skipped = all.length - shapes.length;
+  return `Flipped ${axis === 'h' ? 'left to right' : 'upside down'}${skipped ? ` · ${skipped} text or model shape(s) left as they are` : ''}`;
 }
 
 const area = (ring) => ring.reduce((a, p, i) => { const q = ring[(i + 1) % ring.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
@@ -190,7 +228,7 @@ export function offsetSelected(distance, corners, mode) {
   for (const s of shapes) {
     const pieces = offsetPieces(s, distance, corners);
     if (!pieces.length) { failed.push(s.name); continue; }
-    const r = regionFrom(s, pieces, 'offset');
+    const r = copyStyle(s, regionFrom(s, pieces, 'offset'));
     if (mode === 'copy') {
       r.name = `${s.name} ${distance > 0 ? 'outline' : 'inset'}`;
       insertShapesBelow(s.id, [r]);

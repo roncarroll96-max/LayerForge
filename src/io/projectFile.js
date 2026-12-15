@@ -19,6 +19,7 @@ const validPath = (p) => (Array.isArray(p?.nodes)
   : Array.isArray(p?.pts) && p.pts.length >= 2 && p.pts.every(pt));
 const validText = (p) => typeof p?.text === 'string' && p.font && typeof p.font.key === 'string'
   && Array.isArray(p.pieces) && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
+const validStroke = (st) => !!st && typeof st === 'object' && Number.isFinite(st.width) && st.width > 0;
 const validRegion = (p) => Array.isArray(p?.pieces) && p.pieces.length > 0
   && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const validMesh = (p, loaded) => typeof p?.meshId === 'string' && loaded.has(p.meshId)
@@ -92,6 +93,15 @@ export function parseProject(text, fileName = 'Untitled') {
       lift: num(s.lift, 0),
       groupId: s.groupId && groups[s.groupId] ? String(s.groupId) : null,
       params: s.params && typeof s.params === 'object' ? s.params : {},
+      ...(s.noFill ? { noFill: true } : {}),
+      ...(validStroke(s.stroke) ? {
+        stroke: {
+          width: s.stroke.width,
+          colorId: s.stroke.colorId ? String(s.stroke.colorId) : null,
+          align: ['inside', 'outside'].includes(s.stroke.align) ? s.stroke.align : 'center',
+          join: s.stroke.join === 'round' ? 'round' : 'sharp',
+        },
+      } : {}),
     });
   }
   // Drop links to shapes that didn't load.

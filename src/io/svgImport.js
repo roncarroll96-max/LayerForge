@@ -239,10 +239,11 @@ export function readSVG(text) {
     const strokeHex = parseFloat(style['stroke-opacity']) === 0 ? null : paint(style.stroke, style);
     const name = el.id || el.getAttribute('inkscape:label') || '';
 
+    let fillItem = null;
     if (fillHex && tag !== 'line') {
       const closedRings = rings.filter((r) => r.length >= 3);
       const pieces = piecesFromRings(closedRings, style['fill-rule'] === 'evenodd' ? 'evenodd' : 'nonzero');
-      if (pieces.length) items.push({ pieces, hex: fillHex, name });
+      if (pieces.length) items.push(fillItem = { pieces, hex: fillHex, name });
     }
     if (strokeHex) {
       const width = (parseFloat(style['stroke-width'] ?? '1') || 0) * strokeScale(mm);
@@ -255,7 +256,14 @@ export function readSVG(text) {
           sr = [[p(g('x1'), g('y1')), p(g('x2'), g('y2'))]]; so = [true];
         }
         const pieces = strokePieces(sr, so, width, { join: style['stroke-linejoin'], cap: style['stroke-linecap'] });
-        if (pieces.length) items.push({ pieces, hex: strokeHex, name: name ? `${name} outline` : '' });
+        // Outlines made only of closed rings can stay a live line on their shape (see
+        // buildSVGShapes, one shape per element): the area they go round, plus the line settings.
+        const closedOnly = tag !== 'line' && rings.length && rings.every((r, i) => !openFlags?.[i] && r.length >= 3);
+        const line = closedOnly ? {
+          outline: fillItem?.pieces || piecesFromRings(rings, style['fill-rule'] === 'evenodd' ? 'evenodd' : 'nonzero'),
+          width, join: style['stroke-linejoin'] === 'round' ? 'round' : 'sharp', fill: fillItem,
+        } : null;
+        if (pieces.length) items.push({ pieces, hex: strokeHex, name: name ? `${name} outline` : '', line });
       }
     }
   }
@@ -287,9 +295,21 @@ export function buildSVGShapes(svgData, { widthMm, thickness, perColor = true })
   };
 
   if (!perColor) {
-    return svgData.items.map((it, i) => regionShape(place(it.pieces), {
-      name: it.name || `Shape ${i + 1}`, colorId: colorOf(it.hex), thickness,
-    })).filter(Boolean);
+    // One shape per element. A closed outline stays a line you can edit: on its filled shape
+    // (which then isn't made again on its own), or on an unfilled one.
+    const merged = new Set(svgData.items.filter((it) => it.line?.fill).map((it) => it.line.fill));
+    return svgData.items.map((it, i) => {
+      if (merged.has(it)) return null;
+      if (!it.line) return regionShape(place(it.pieces), { name: it.name || `Shape ${i + 1}`, colorId: colorOf(it.hex), thickness });
+      const fill = it.line.fill;
+      const s = regionShape(place(it.line.outline), {
+        name: fill?.name || it.name.replace(/ outline$/, '') || `Shape ${i + 1}`, colorId: colorOf(fill ? fill.hex : it.hex), thickness,
+      });
+      if (!s) return null;
+      if (!fill) s.noFill = true;
+      s.stroke = { width: it.line.width * k, colorId: fill && fill.hex !== it.hex ? colorOf(it.hex) : null, align: 'center', join: it.line.join };
+      return s;
+    }).filter(Boolean);
   }
 
   // What you see: walk from the top of the painting order down, keeping only the parts not

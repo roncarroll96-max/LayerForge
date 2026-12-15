@@ -3,8 +3,8 @@
 import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
 import { isShown, isExported, layerShown } from '../core/layers.js';
-import { shapePieces } from '../core/shapeOps.js';
-import { regionFromWorldPieces } from '../core/geometry.js';
+import { shapePieces, outlinePieces } from '../core/shapeOps.js';
+import { regionFromWorldPieces, isClosed } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createLogger } from '../core/log.js';
@@ -29,7 +29,8 @@ function faceDown(s, total) {
   if (s.type === 'rect' || s.type === 'ellipse') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0) };
   if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
   const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();
-  const pieces = shapePieces(s).map((pc) => ({ outer: mirror(pc.outer), holes: pc.holes.map(mirror) }));
+  // Closed shapes keep their fill and line settings: mirror the outline, not what it prints.
+  const pieces = (isClosed(s) ? outlinePieces(s) : shapePieces(s)).map((pc) => ({ outer: mirror(pc.outer), holes: pc.holes.map(mirror) }));
   return { ...s, ...regionFromWorldPieces(pieces), type: 'region', z };
 }
 

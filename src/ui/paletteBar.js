@@ -3,6 +3,8 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { updateShapes } from '../core/document.js';
 import { PALETTES } from '../core/palettes.js';
 import { customColors, addCustomColor, removeCustomColor } from '../core/colors.js';
+import { isClosed, DEFAULT_LINE } from '../core/geometry.js';
+import { setStatus } from './shell.js';
 
 export function initPaletteBar() {
   const select = document.getElementById('paletteSelect');
@@ -26,14 +28,21 @@ export function initPaletteBar() {
     if (appState.selection.length) updateShapes(appState.selection, (s) => { s.colorId = colorId; });
   }
 
+  // Shift+click: the color of the selected closed shapes' line (they get a line if they had none).
+  function pickLine(colorId) {
+    const ids = appState.doc.shapes.filter((s) => appState.selection.includes(s.id) && isClosed(s) && s.type !== 'mesh').map((s) => s.id);
+    if (!ids.length) { setStatus('Select one or more closed shapes, then Shift+click a color to color their line', true); return; }
+    updateShapes(ids, (s) => { s.stroke = { ...(s.stroke?.width > 0 ? s.stroke : DEFAULT_LINE), colorId }; });
+  }
+
   function swatch(color, brand, removable) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'swatch';
     b.style.background = color.hex;
-    b.title = `${brand} · ${color.name} · recolors the selected shapes and is used for new shapes${removable ? ' · right-click to remove' : ''}`;
+    b.title = `${brand} · ${color.name} · recolors the selected shapes and is used for new shapes · Shift+click colors their line${removable ? ' · right-click to remove' : ''}`;
     b.classList.toggle('current', appState.currentFilament === color.id);
-    b.addEventListener('click', () => pick(color.id));
+    b.addEventListener('click', (e) => (e.shiftKey ? pickLine(color.id) : pick(color.id)));
     if (removable) {
       b.addEventListener('contextmenu', (e) => {
         e.preventDefault();

@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe } from '../core/appState.js';
-import { worldRings, worldPieces, isClosed, hasPieces } from '../core/geometry.js';
+import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
@@ -209,6 +209,61 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     }
   }
 
+  // The area a closed shape encloses (holes stay open): its pieces, or its outline.
+  function traceArea(shape) {
+    ctx.beginPath();
+    const rings = hasPieces(shape) ? worldPieces(shape).flatMap((pc) => [pc.outer, ...pc.holes]) : worldRings(shape);
+    for (const ring of rings) {
+      ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+    }
+  }
+
+  // A closed shape with its own fill and line settings. The line is drawn with the canvas: an
+  // inside line is a double-width line clipped to the area, an outside one clipped to everything
+  // but the area. A guide (no fill, no line) shows as a thin dashed outline.
+  function drawStyled(shape, hex) {
+    if (isFilled(shape)) {
+      ctx.fillStyle = hex;
+      if (hasPieces(shape)) {
+        for (const pc of worldPieces(shape)) {
+          ctx.beginPath();
+          for (const ring of [pc.outer, ...pc.holes]) {
+            ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+            ctx.closePath();
+          }
+          ctx.fill('evenodd');
+        }
+      } else {
+        traceArea(shape);
+        ctx.fill('evenodd');
+      }
+    }
+    if (!hasLine(shape)) {
+      traceArea(shape);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      return;
+    }
+    const { width, align = 'center', join = 'sharp' } = shape.stroke;
+    ctx.save();
+    if (align !== 'center') {
+      traceArea(shape);
+      if (align === 'outside') ctx.rect(-1e5, -1e5, 2e5, 2e5); // everything but the area
+      ctx.clip('evenodd');
+    }
+    traceArea(shape);
+    ctx.strokeStyle = colorHex(lineColorId(shape));
+    ctx.lineWidth = Math.max(1, width * cam.scale * (align === 'center' ? 1 : 2));
+    ctx.lineJoin = join === 'round' ? 'round' : 'miter';
+    ctx.miterLimit = 4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawShapes() {
     const sel = new Set(appState.selection);
     const preview = appState.booleanPreview; // Boolean Assistant: the shapes it would replace fade
@@ -218,6 +273,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
       if (!isShown(shape)) continue;
       ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : dim && shape.layerId !== dim ? 0.25 : 1;
       const hex = colorHex(shape.colorId);
+      if (isClosed(shape) && (!isFilled(shape) || hasLine(shape))) { drawStyled(shape, hex); continue; }
       if (hasPieces(shape)) {
         // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
         ctx.fillStyle = hex;

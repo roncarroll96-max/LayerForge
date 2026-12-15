@@ -1,7 +1,7 @@
 // 2D shape operations (booleans, offset) using Clipper, a proven polygon-clipping library.
 // Works in world millimetres; Clipper wants integers, so coordinates are scaled to micrometres.
 import ClipperLib from 'clipper-lib';
-import { worldPieces, worldOutline, isClosed } from './geometry.js';
+import { worldPieces, worldOutline, isClosed, isFilled, hasLine, lineColorId } from './geometry.js';
 
 const SCALE = 1000;              // 1 unit = 1 µm
 const ARC_TOLERANCE = 0.01;      // mm: how closely rounded offset corners follow a true arc
@@ -14,9 +14,10 @@ function oriented(path, positive) {
   return ClipperLib.Clipper.Orientation(path) === positive ? path : path.slice().reverse();
 }
 
-// A shape's filled area as Clipper paths: outers counter-clockwise, holes clockwise, so the
-// non-zero fill rule gives the right area even when pieces overlap.
-export function shapeToPaths(shape) {
+// A shape's area as Clipper paths: outers counter-clockwise, holes clockwise, so the non-zero
+// fill rule gives the right area even when pieces overlap. For a closed shape this is the area
+// its outline encloses, whether or not it is filled.
+function shapeToPaths(shape) {
   if (!isClosed(shape)) {
     // Open line: its printed area is the centre line grown by half the line width with round ends.
     const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE * SCALE);
@@ -61,16 +62,56 @@ function treeToPieces(tree) {
 
 const piecesToPaths = (pieces) => pieces.flatMap((pc) => [oriented(toPath(pc.outer), true), ...pc.holes.map((h) => oriented(toPath(h), false))]);
 
-// Cleaned area of one shape as pieces (resolves overlaps inside combined shapes).
-export function shapePieces(shape) {
+// The area a shape's outline encloses, as clean pieces, whatever its fill and line settings
+// (open lines: the area of the line). Commands that reshape a shape and keep its fill and line
+// work on this.
+export function outlinePieces(shape) {
   return treeToPieces(clip(ClipperLib.ClipType.ctUnion, shapeToPaths(shape)));
 }
 
-// Grow (distance > 0) or shrink (< 0) a shape's area. corners: 'round' | 'sharp'.
+// The area a closed shape's line covers (see geometry.js: shape.stroke); [] without one.
+export function linePieces(shape) {
+  if (!isClosed(shape)) return outlinePieces(shape);
+  if (!hasLine(shape)) return [];
+  const { width, align = 'center', join = 'sharp' } = shape.stroke;
+  const region = outlinePieces(shape);
+  const corners = join === 'round' ? 'round' : 'sharp';
+  if (align === 'outside') return subtractPieces(growPieces(region, width, corners), region);
+  if (align === 'inside') return subtractPieces(region, growPieces(region, -width, corners));
+  const rings = region.flatMap((pc) => [pc.outer, ...pc.holes]);
+  return strokePieces(rings, null, width, { join: join === 'round' ? 'round' : 'miter' });
+}
+
+// Everything a shape prints, as clean pieces: its fill and its line together (an unfilled
+// shape: only its line, a thin wall; a guide: nothing).
+export function shapePieces(shape) {
+  if (!isClosed(shape)) return outlinePieces(shape);
+  const fill = isFilled(shape) ? outlinePieces(shape) : [];
+  if (!hasLine(shape)) return fill;
+  const line = linePieces(shape);
+  return fill.length ? mergePieces(fill, line) : line;
+}
+
+// What a shape prints, color by color, bottom first: [{ colorId, pieces }]. The line lies on
+// top of the fill, so where they overlap the line's color shows.
+export function shapeParts(shape) {
+  if (!isClosed(shape) || !hasLine(shape) || lineColorId(shape) === shape.colorId) {
+    const pieces = shapePieces(shape);
+    return pieces.length ? [{ colorId: shape.colorId, pieces }] : [];
+  }
+  const line = linePieces(shape);
+  const fill = isFilled(shape) ? subtractPieces(outlinePieces(shape), line) : [];
+  return [
+    ...(fill.length ? [{ colorId: shape.colorId, pieces: fill }] : []),
+    ...(line.length ? [{ colorId: lineColorId(shape), pieces: line }] : []),
+  ];
+}
+
+// Grow (distance > 0) or shrink (< 0) the area a shape's outline encloses. corners: 'round' | 'sharp'.
 export function offsetPieces(shape, distance, corners = 'round') {
   const join = corners === 'sharp' ? ClipperLib.JoinType.jtMiter : ClipperLib.JoinType.jtRound;
   const co = new ClipperLib.ClipperOffset(MITER_LIMIT, ARC_TOLERANCE * SCALE);
-  co.AddPaths(piecesToPaths(shapePieces(shape)), join, ClipperLib.EndType.etClosedPolygon);
+  co.AddPaths(piecesToPaths(outlinePieces(shape)), join, ClipperLib.EndType.etClosedPolygon);
   const tree = new ClipperLib.PolyTree();
   co.Execute(tree, distance * SCALE);
   return treeToPieces(tree);

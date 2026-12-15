@@ -5,8 +5,8 @@ import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
-import { localOutline, localPieces, worldOutline, isClosed, bboxOfPoints, hasPieces } from '../core/geometry.js';
-import { shapePieces, subtractPieces, mergePieces, piecesArea } from '../core/shapeOps.js';
+import { localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces } from '../core/geometry.js';
+import { shapePieces, shapeParts, subtractPieces, mergePieces, piecesArea } from '../core/shapeOps.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
@@ -95,7 +95,7 @@ function crossesItself(pts) {
 
 function footprint(s) {
   const b = bboxOfPoints(worldOutline(s));
-  const pad = isClosed(s) ? 0 : (s.params.strokeWidth || 1) / 2;
+  const pad = lineReach(s);
   return { minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad };
 }
 
@@ -246,7 +246,7 @@ function bandMeshes(items) {
     for (let i = active.length - 1; i >= 0; i--) {
       const it = active[i];
       const v = above.length ? subtractPieces(it.pieces, above) : it.pieces;
-      const key = `${it.s.colorId}|${it.s.layerId ?? ''}`;
+      const key = `${it.colorId}|${it.s.layerId ?? ''}`;
       if (v.length) vis.set(key, [...(vis.get(key) || []), ...v]);
       above = above.length ? mergePieces(above, it.pieces) : it.pieces;
     }
@@ -268,11 +268,14 @@ function bandMeshes(items) {
   return out;
 }
 
-// True when two shapes' outlines (seen from above) share real area, not just their boxes.
+// What an item prints, seen from above (worked out once, when first needed).
+const itemPieces = (it) => (it.pieces ??= shapePieces(it.s));
+
+// True when two items (seen from above) share real area, not just their boxes.
 function areasOverlap(a, b) {
   try {
-    const pa = shapePieces(a);
-    return piecesArea(pa) - piecesArea(subtractPieces(pa, shapePieces(b))) > 0.01;
+    const pa = itemPieces(a);
+    return piecesArea(pa) - piecesArea(subtractPieces(pa, itemPieces(b))) > 0.01;
   } catch {
     return true;
   }
@@ -290,18 +293,26 @@ function buildModel(shapes, quality) {
     if (s.type === 'mesh') {
       const m = meshStore.get(s.params.meshId);
       if (!m) { problems.push({ id: s.id, name: s.name, message: 'is missing its model data' }); continue; }
-      meshItems.push({ s, positions: placeMesh(s, m.positions), triangles: m.triangles, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
+      meshItems.push({ s, colorId: s.colorId, mesh: true, positions: placeMesh(s, m.positions), triangles: m.triangles, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
       continue;
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
-    items.push({ s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) });
+    const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
+    if (!isClosed(s) || (isFilled(s) && !hasLine(s))) { items.push({ ...base, colorId: s.colorId }); continue; }
+    // Unfilled or lined: one item per color it prints (fill, then the line on top). An unfilled
+    // shape prints only its line, a thin wall; a guide (no fill, no line) prints nothing.
+    try {
+      for (const part of shapeParts(s)) items.push({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true });
+    } catch (err) {
+      problems.push({ id: s.id, name: s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+    }
   }
 
   // Which shapes overlap another shape (in 2D and in height)?
   const overlaps = (a, b) => Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > EPS && boxesOverlap(a.box, b.box);
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
-      if (overlaps(items[i], items[j]) && areasOverlap(items[i].s, items[j].s)) { items[i].overlap = true; items[j].overlap = true; }
+      if (overlaps(items[i], items[j]) && areasOverlap(items[i], items[j])) { items[i].overlap = true; items[j].overlap = true; }
     }
   }
 
@@ -310,8 +321,9 @@ function buildModel(shapes, quality) {
   for (const it of items) {
     if (it.overlap) continue;
     try {
-      const solid = shapeDrawing(it.s).sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
-      outputs.push({ colorId: it.s.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
+      const drawing = it.parts ? piecesDrawing(it.pieces) : shapeDrawing(it.s);
+      const solid = drawing.sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
+      outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
       exact++;
     } catch (err) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
@@ -323,7 +335,7 @@ function buildModel(shapes, quality) {
   for (const it of items) {
     if (!it.overlap) continue;
     try {
-      const pieces = shapePieces(it.s);
+      const pieces = itemPieces(it);
       if (!pieces.length) throw new Error('it has no area');
       banded.push({ ...it, pieces });
     } catch (err) {
@@ -335,7 +347,7 @@ function buildModel(shapes, quality) {
 
   // Imported meshes are added as they are; they aren't trimmed against other colors yet.
   for (const mi of meshItems) {
-    const other = [...items, ...meshItems].find((o) => o !== mi && o.s.colorId !== mi.s.colorId && overlaps(o, mi) && areasOverlap(mi.s, o.s));
+    const other = [...items, ...meshItems].find((o) => o !== mi && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
     outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
   }
@@ -356,7 +368,7 @@ function buildModel(shapes, quality) {
   const colors = new Set(parts.map((p) => p.colorId)).size;
   const buildMs = Math.round(performance.now() - t0);
   const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
-  return { parts, problems, stats: { shapes: items.length + meshItems.length, colors, triangles, buildMs, timing } };
+  return { parts, problems, stats: { shapes: new Set([...items, ...meshItems].map((it) => it.s.id)).size, colors, triangles, buildMs, timing } };
 }
 
 self.onmessage = async (ev) => {

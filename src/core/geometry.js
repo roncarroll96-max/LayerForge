@@ -15,6 +15,34 @@ export function isClosed(shape) {
   return shape.type !== 'path' || !!shape.params.closed;
 }
 
+// ---------- fill and line ----------
+// A closed shape is filled unless shape.noFill is set. It can also have a line along its outline:
+// shape.stroke = { width, colorId (null: the shape's own color), align: 'center' | 'inside' |
+// 'outside', join: 'sharp' | 'round' }. Unfilled with a line, it prints as a thin wall; with
+// neither it is a guide, drawn dashed and never built. Open lines are their own line
+// (params.strokeWidth) and imported models are always solid, so both ignore these settings.
+export const DEFAULT_LINE = Object.freeze({ width: 1, colorId: null, align: 'center', join: 'sharp' });
+const styleable = (s) => isClosed(s) && s.type !== 'mesh';
+export const isFilled = (s) => isClosed(s) && !(styleable(s) && s.noFill);
+export const hasLine = (s) => styleable(s) && s.stroke?.width > 0;
+export const isGuide = (s) => styleable(s) && !isFilled(s) && !hasLine(s);
+export const lineColorId = (s) => (hasLine(s) && s.stroke.colorId) || s.colorId;
+
+// How far the printed line reaches past the shape's outline (open lines: half their width).
+export function lineReach(s) {
+  if (!isClosed(s)) return s.params.hairline ? 0 : (s.params.strokeWidth || 1) / 2;
+  if (!hasLine(s)) return 0;
+  const { width, align } = s.stroke;
+  return align === 'inside' ? 0 : align === 'outside' ? width : width / 2;
+}
+
+// The fill and line settings of `from`, copied onto `to` (for commands that remake a shape).
+export function copyStyle(from, to) {
+  if (styleable(from) && from.noFill) to.noFill = true; else delete to.noFill;
+  if (hasLine(from)) to.stroke = { ...from.stroke }; else delete to.stroke;
+  return to;
+}
+
 // Outline in local coordinates (centred, unrotated).
 export function localOutline(shape) {
   const { width: w, height: h, params: p } = shape;
@@ -109,12 +137,12 @@ export function bboxOfPoints(pts) {
   return { minX, minY, maxX, maxY };
 }
 
-// Axis-aligned world box around one or more shapes (open lines include half their width).
+// Axis-aligned world box around one or more shapes (lines include the part past the outline).
 export function shapesBBox(shapes) {
   const all = [];
   for (const s of shapes) {
     const pts = worldOutline(s);
-    const pad = isClosed(s) || s.params.hairline ? 0 : (s.params.strokeWidth || 0) / 2;
+    const pad = lineReach(s);
     for (const [x, y] of pts) all.push([x - pad, y - pad], [x + pad, y + pad]);
   }
   return all.length ? bboxOfPoints(all) : null;
@@ -123,6 +151,14 @@ export function shapesBBox(shapes) {
 export function hitTest(shape, pt, tolMm) {
   const pts = worldOutline(shape);
   if (pts.length < 2) return false;
+  if (isClosed(shape) && (!isFilled(shape) || hasLine(shape))) {
+    // Near the line (or the outline of a guide); inside too only when filled. An inside or
+    // outside line lies on one side of the outline: either side counts, which is close enough.
+    const line = hasLine(shape) ? (shape.stroke.align === 'center' || !shape.stroke.align ? shape.stroke.width / 2 : shape.stroke.width) : 0;
+    const reach = Math.max(tolMm, line);
+    if (worldRings(shape).some((r) => distanceToPolyline(pt, r, true) <= reach)) return true;
+    if (!isFilled(shape)) return false;
+  }
   if (hasPieces(shape)) {
     for (const pc of worldPieces(shape)) {
       if (pointInPolygon(pt, pc.outer) && !pc.holes.some((hole) => pointInPolygon(pt, hole))) return true;
