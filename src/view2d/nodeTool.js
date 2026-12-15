@@ -14,7 +14,7 @@
 //   two lines into one (Alt while dragging: no snapping)
 import { appState, setState, subscribe } from '../core/appState.js';
 import { setSelection, beginGesture, endGesture } from '../core/document.js';
-import { toWorld, toLocal, hitTest, DEG } from '../core/geometry.js';
+import { toWorld, toLocal, hitTest, shapesBBox, DEG } from '../core/geometry.js';
 import { setStatus } from '../ui/shell.js';
 import { isShown, isLocked } from '../core/layers.js';
 import { closeNodes, localNodes, flattenNodes, nearestOnPath, moveNodes, moveHandle, segmentPoint, isCurve, contourCount } from '../core/pathNodes.js';
@@ -29,6 +29,7 @@ const ACCENT = '#f08a24';
 const HIT_PX = 7;
 const DRAG_START_PX = 3;
 const JOIN_PX = 12; // how close an end node must come to the other end to snap onto it
+const CLOSE_PX = 40; // joining two lines also closes the gap between their other ends up to this far apart
 const JOIN_COLOR = '#3ddc84';
 
 // Bends segment k (node k to node k2) so the point at t on it moves by delta (local mm). Its end
@@ -158,12 +159,21 @@ export function createNodeTool(view) {
           if (nodes.length >= 4 || (nodes.length === 3 && curved)) {
             drag.targets.push({ kind: 'close', at: toWorld(shape, nodes[hit.k === 0 ? last : 0].p) });
           }
+          // Joining one end to another line also closes the shape when the two ends left over are
+          // close together: within CLOSE_PX on screen, or a sixth of the joined lines' size.
+          const own = toWorld(shape, nodes[hit.k === 0 ? last : 0].p);
           for (const o of appState.doc.shapes) {
             if (o.id === shape.id || o.type !== 'path' || o.params.closed || !isShown(o) || isLocked(o)) continue;
             const on = localNodes(o);
             if (on.length < 2) continue;
-            drag.targets.push({ kind: 'join', id: o.id, end: 0, name: o.name, at: toWorld(o, on[0].p) });
-            drag.targets.push({ kind: 'join', id: o.id, end: on.length - 1, name: o.name, at: toWorld(o, on.at(-1).p) });
+            const b = shapesBBox([shape, o]);
+            const size = Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
+            for (const end of [0, on.length - 1]) {
+              const rest = toWorld(o, on[end === 0 ? on.length - 1 : 0].p);
+              const gap = Math.hypot(own[0] - rest[0], own[1] - rest[1]);
+              const closes = screenGap(own, rest) <= CLOSE_PX || gap <= size / 6;
+              drag.targets.push({ kind: 'join', id: o.id, end, name: o.name, at: toWorld(o, on[end].p), closes, gap: [own, rest] });
+            }
           }
         }
         return;
@@ -225,10 +235,14 @@ export function createNodeTool(view) {
           if (d <= best) { best = d; drag.joining = t; }
         }
       }
-      if (drag.joining !== was) {
+      // Shift: connect only, leave the other two ends open.
+      const closeToo = drag.joining?.kind === 'join' && drag.joining.closes && !e.shiftKey;
+      if (drag.joining !== was || closeToo !== drag.closeToo) {
+        drag.closeToo = closeToo;
         view.setHint(!drag.joining ? hint()
           : drag.joining.kind === 'close' ? 'Let go to join the ends and close the shape · hold Alt to place the node without joining'
-            : `Let go to connect to ${drag.joining.name}: the two lines become one · hold Alt to place the node without joining`);
+            : closeToo ? `Let go to connect to ${drag.joining.name} and close the shape · hold Shift to only connect, Alt to place the node without joining`
+              : `Let go to connect to ${drag.joining.name}: the two lines become one · hold Alt to place the node without joining`);
       }
       const target = drag.joining ? drag.joining.at : view.snapPoint(free, e);
       const [lx, ly] = toLocalDelta(drag.shape, target[0] - drag.grab[0], target[1] - drag.grab[1]);
@@ -255,8 +269,9 @@ export function createNodeTool(view) {
       // Dropped on another line's end: the two lines become one, with one corner node there.
       const shape = editablePath();
       const t = drag.joining;
-      const merged = shape && joinLineEnds(shape.id, drag.end, t.id, t.end);
-      if (merged) setStatus(`Connected ${shape.name} to ${t.name}: they are one line now · drag its other end onto the last free end to close it (Ctrl+Z to undo)`);
+      const merged = shape && joinLineEnds(shape.id, drag.end, t.id, t.end, { close: !!drag.closeToo });
+      if (merged && drag.closeToo) setStatus(`Connected ${shape.name} to ${t.name} and closed the gap: one closed, filled shape (Ctrl+Z to undo)`);
+      else if (merged) setStatus(`Connected ${shape.name} to ${t.name}: they are one line now · drag its other end onto the last free end to close it (Ctrl+Z to undo)`);
       view.setHint(hint());
     } else if (drag?.kind === 'nodes' && drag.joining) {
       // Dropped on the other end: close the line; the two ends become one corner node.
@@ -454,7 +469,16 @@ export function createNodeTool(view) {
         ctx.lineWidth = 2.5;
         ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.font = '600 12px system-ui, sans-serif';
-        const label = t.kind === 'close' ? 'Release to close' : `Release to connect to ${t.name}`;
+        const label = t.kind === 'close' ? 'Release to close' : drag.closeToo ? `Release to connect to ${t.name} and close` : `Release to connect to ${t.name}`;
+        if (drag.closeToo) {
+          // The segment that will close the other gap.
+          const [p, q] = t.gap.map(view.toScreen);
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+          ctx.restore();
+        }
         const tw = ctx.measureText(label).width;
         ctx.fillStyle = 'rgba(21,23,28,0.92)';
         ctx.fillRect(x + 16, y - 27, tw + 12, 22);

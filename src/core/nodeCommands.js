@@ -233,7 +233,9 @@ export function deleteActiveContour() {
   return 'Removed that outline';
 }
 
-// Two open lines become one, joined at their nearest ends.
+// Two open lines become one, joined at their nearest ends. When the two ends left over are close
+// too (within a sixth of the lines' size), they are joined as well and the result is a closed,
+// filled shape.
 export function joinSelectedLines() {
   const lines = selectedShapes().filter((s) => s.type === 'path' && !s.params.closed);
   if (lines.length !== 2) return 'Select exactly two lines';
@@ -257,9 +259,15 @@ export function joinSelectedLines() {
   } else {
     nodes = [...a, ...b];
   }
+  const all = nodes.map((n) => n.p);
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const size = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const rest = d(nodes[0].p, nodes.at(-1).p);
+  const close = nodes.length >= 3 && rest <= size / 6;
+  if (close && rest < 0.05) nodes = [{ ...nodes[0], i: nodes.at(-1).i, smooth: false }, ...nodes.slice(1, -1)];
   const merged = {
     id: newId(),
-    name: nextName('line'),
+    name: nextName(close ? 'path' : 'line'),
     type: 'path',
     colorId: lines[0].colorId,
     visible: true,
@@ -269,18 +277,20 @@ export function joinSelectedLines() {
     layerId: lines[0].layerId,
     ownThickness: lines[0].ownThickness ?? null,
     groupId: null,
-    ...pathFromWorldNodes(nodes, false, lines[0].params.strokeWidth || 1),
+    ...pathFromWorldNodes(nodes, close, lines[0].params.strokeWidth || 1),
   };
-  if (lines.some((s) => s.params.hairline)) merged.params.hairline = true;
+  if (!close && lines.some((s) => s.params.hairline)) merged.params.hairline = true;
   replaceShapes(lines.map((s) => s.id), [merged]);
-  return `Joined into ${merged.name}`;
+  return close ? `Joined into ${merged.name} and closed it: a filled shape (Ctrl+Z to undo)` : `Joined into ${merged.name}`;
 }
 
 // Joins two open lines at the ends you pick: end aEnd of line a (0 = first node, else the last)
 // meets end bEnd of line b, and the two become one line with a single corner node there. The
 // joined line takes over line a's name, color, layer and group, and stays a hairline if either
-// line was one. Returns the joined line (selected, its joint node selected), or null.
-export function joinLineEnds(aId, aEnd, bId, bEnd) {
+// line was one. With `close`, the two ends left over are joined too (by a straight segment, or
+// into one node if they already meet), so the result is a closed, filled shape. Returns the
+// joined shape (selected, its joint node selected), or null.
+export function joinLineEnds(aId, aEnd, bId, bEnd, { close = false } = {}) {
   const a = getShape(aId), b = getShape(bId);
   if (!a || !b || a.id === b.id || a.params.closed || b.params.closed) return null;
   const world = (s) => localNodes(s).map((n) => ({
@@ -292,15 +302,21 @@ export function joinLineEnds(aId, aEnd, bId, bEnd) {
   if (aEnd === 0) an = reverse(an);              // a's joining end goes last
   if (bEnd !== 0) bn = reverse(bn);              // b's joining end goes first
   const joint = { p: bn[0].p, i: an.at(-1).i, o: bn[0].o, smooth: false };
-  const nodes = [...an.slice(0, -1), joint, ...bn.slice(1)];
+  let nodes = [...an.slice(0, -1), joint, ...bn.slice(1)];
+  if (close) {
+    const first = nodes[0].p, last = nodes.at(-1).p;
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05) {
+      nodes = [{ ...nodes[0], i: nodes.at(-1).i, smooth: false }, ...nodes.slice(1, -1)];
+    }
+  }
   const merged = {
     ...structuredClone(a),
     id: newId(),
     rotation: 0,
     restsOn: null,
-    ...pathFromWorldNodes(nodes, false, a.params.strokeWidth || 1),
+    ...pathFromWorldNodes(nodes, close, a.params.strokeWidth || 1),
   };
-  if (a.params.hairline || b.params.hairline) merged.params.hairline = true;
+  if (!close && (a.params.hairline || b.params.hairline)) merged.params.hairline = true;
   replaceShapes([a.id, b.id], [merged]);
   setSelection([merged.id]);
   setState({ nodeSelection: [an.length - 1], nodeContour: 0 });
