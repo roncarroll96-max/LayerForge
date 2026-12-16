@@ -11,6 +11,7 @@ import { appState, setState } from './appState.js';
 import {
   changeDoc, newId, setSelection, groupChain, groupMembers, pruneGroups, resolveHeights,
 } from './document.js';
+import { isCutter } from './geometry.js';
 
 export const BASE_LAYER_THICKNESS = 2; // mm, the bottom layer
 export const LAYER_THICKNESS = 1;      // mm, layers added above
@@ -53,7 +54,8 @@ export function applyLayers(doc) {
     let L = index.has(s.layerId) ? doc.layers[index.get(s.layerId)] : null;
     if (!L) { L = active; s.layerId = L.id; }
     if (!(s.ownThickness > 0)) s.ownThickness = null;
-    s.lift = Number.isFinite(s.lift) ? Math.max(round(s.lift), -L.base) : 0; // never below the plate
+    // Never below the plate, except a cutter (it prints nothing), so it can cut right through.
+    s.lift = Number.isFinite(s.lift) ? (isCutter(s) ? round(s.lift) : Math.max(round(s.lift), -L.base)) : 0;
     s.z = round(L.base + s.lift);
     s.thickness = s.ownThickness ?? L.depth;
     s.restsOn = null;

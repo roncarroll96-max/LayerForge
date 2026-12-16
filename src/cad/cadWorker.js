@@ -204,6 +204,21 @@ function flatShaded(pos, tris) {
 // minus everything above it), areas are merged per color, and each color's area is extruded
 // straight into triangles. Shapes that overlap nothing stay exact CAD solids.
 
+// Several indexed meshes as one.
+function concatMeshes(meshes) {
+  const positions = new Float32Array(meshes.reduce((n, m) => n + m.positions.length, 0));
+  const triangles = new Uint32Array(meshes.reduce((n, m) => n + m.triangles.length, 0));
+  let p = 0, t = 0;
+  for (const m of meshes) {
+    const base = p / 3;
+    positions.set(m.positions, p);
+    for (let i = 0; i < m.triangles.length; i++) triangles[t + i] = m.triangles[i] + base;
+    p += m.positions.length;
+    t += m.triangles.length;
+  }
+  return { positions, triangles };
+}
+
 // Closed prism mesh (caps + walls, shared corners) for pieces between z0 and z1.
 function prismMesh(pieces, z0, z1) {
   const pos = [];
@@ -246,7 +261,7 @@ const samePieces = (a, b) => piecesArea(subtractPieces(a, b)) + piecesArea(subtr
 
 // items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, layerId, positions, triangles }]
 // (kept apart per layer, so the exploded view can lift each layer).
-function bandMeshes(items) {
+function bandMeshes(items, cut3d = null, quality = 'preview') {
   const zs = [...new Set(items.flatMap((it) => [it.z0, it.z1]).map((z) => Math.round(z / EPS) * EPS))].sort((x, y) => x - y);
   const perColor = new Map(); // `colorId|layerId` -> [{ z0, z1, pieces }] (consecutive identical bands merged)
   for (let k = 0; k + 1 < zs.length; k++) {
@@ -286,17 +301,22 @@ function bandMeshes(items) {
   // One mesh per color and layer: a stepped shape is many slabs, and a mesh each is slow to show.
   for (const [key, slabs] of perColor) {
     const [colorId, layerId] = key.split('|');
-    const meshes = slabs.map((sl) => prismMesh(sl.pieces, sl.z0, sl.z1));
-    const positions = new Float32Array(meshes.reduce((n, m) => n + m.positions.length, 0));
-    const triangles = new Uint32Array(meshes.reduce((n, m) => n + m.triangles.length, 0));
-    let p = 0, t = 0;
-    for (const m of meshes) {
-      const base = p / 3;
-      positions.set(m.positions, p);
-      for (let i = 0; i < m.triangles.length; i++) triangles[t + i] = m.triangles[i] + base;
-      p += m.positions.length;
-      t += m.triangles.length;
-    }
+    const meshes = slabs.map((sl) => {
+      // A tilted cutter reaches this slab: make it a CAD solid and cut it exactly.
+      if (cut3d && colorId !== CUT_ID) {
+        const box = bboxOfPoints(sl.pieces.flatMap((pc) => pc.outer));
+        if (cut3d.reaches(box, sl.z0, sl.z1)) {
+          try {
+            const solid = cut3d.apply(piecesDrawing(sl.pieces).sketchOnPlane('XY', sl.z0).extrude(sl.z1 - sl.z0), box, sl.z0, sl.z1);
+            return meshOf(solid, quality);
+          } catch (err) {
+            log('3D cut failed on a slab, left uncut:', err?.message || err);
+          }
+        }
+      }
+      return prismMesh(sl.pieces, sl.z0, sl.z1);
+    });
+    const { positions, triangles } = concatMeshes(meshes);
     if (triangles.length) out.push({ colorId, layerId: layerId || null, positions, triangles });
   }
   return out;
@@ -573,12 +593,98 @@ function profiledExact(s) {
   return null;
 }
 
+// ---------- tilted shapes and 3D cuts (see geometry.js: shape.tilt) ----------
+// A tilted shape can't be cut in flat height bands, so it is made as exact CAD solids, turned into
+// place, and cut with real 3D booleans: a tilted cutter cuts whatever it reaches, and any cutter
+// cuts a tilted shape. Where an exact solid can't be made (stepped forms, shells, sweeps), the
+// shape's height steps are made as solids instead, turned together.
+
+// Indexed mesh from a CAD solid: { positions, triangles }.
+function meshOf(solid, quality) {
+  if (quality === 'export') return exportMesh(solid);
+  const m = previewMesh(solid);
+  return { positions: m.vertices, triangles: m.triangles };
+}
+
+// A rotation matrix (rows) as an axis and an angle in degrees.
+function axisAngle(m) {
+  const cos = Math.min(1, Math.max(-1, (m[0][0] + m[1][1] + m[2][2] - 1) / 2));
+  const angle = Math.acos(cos);
+  if (angle < 1e-9) return { angle: 0, axis: [0, 0, 1] };
+  const v = [m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]];
+  const len = Math.hypot(...v);
+  if (len > 1e-6) return { angle: (angle * 180) / Math.PI, axis: v.map((x) => x / len) };
+  // A half turn: the axis comes from (m + I) / 2 = a·aᵀ.
+  const k = [0, 1, 2].reduce((best, i) => (m[i][i] > m[best][best] ? i : best), 0);
+  const ak = Math.sqrt(Math.max(0, (m[k][k] + 1) / 2));
+  const axis = [0, 1, 2].map((j) => (j === k ? ak : m[k][j] / (2 * ak)));
+  return { angle: 180, axis };
+}
+
+function tiltSolid(solid, td) {
+  const { angle, axis } = axisAngle(td.m);
+  const [cx, cy, cz] = td.center;
+  let out = solid.translate([-cx, -cy, -cz]);
+  if (angle > 1e-6) out = out.rotate(angle, [0, 0, 0], axis);
+  return out.translate([cx, cy, cz + td.dz]);
+}
+
+// What one shape prints as flat items (before any tilt), for the stepped fallback.
+function plainItems(s, base) {
+  if (!isClosed(s) || (isFilled(s) && !hasLine(s))) return [{ ...base, colorId: s.colorId }];
+  return shapeParts(s).map((part) => ({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true }));
+}
+
+// A shape as CAD solids, untilted: [{ colorId, solid }]. Exact where that's quick and sure,
+// otherwise one solid per height step (`stepped`).
+function shapeSolids(s, step) {
+  const base = { s, z0: s.z, z1: s.z + s.thickness, colorId: s.colorId };
+  const edge = edgeOf(s);
+  const shell = shellOf(s);
+  const layers = shell && shellLayers(shell, s.thickness);
+  let exact = null;
+  if (isProfiled(s)) exact = profiledExact(s);
+  else if (!layers && isClosed(s) && isFilled(s) && !hasLine(s) && (!edge || exactEdgeOk(s))) {
+    exact = () => {
+      const solid = shapeDrawing(s).sketchOnPlane('XY', s.z).extrude(s.thickness);
+      return edge ? edgeSolid(solid, { edge, z0: s.z, z1: s.z + s.thickness }) : solid;
+    };
+  } else if (!layers && !isClosed(s) && !edge) {
+    exact = () => piecesDrawing(shapePieces(s)).sketchOnPlane('XY', s.z).extrude(s.thickness);
+  }
+  if (exact) {
+    try {
+      return { solids: [{ colorId: s.colorId, solid: exact() }], stepped: false };
+    } catch (err) {
+      log(`exact solid failed for ${s.name}, using steps:`, err?.message || err);
+    }
+  }
+  let list;
+  if (isProfiled(s)) list = profiledItems(s, base, step);
+  else {
+    list = layers ? shellItems(s, base, shell.wall, layers) : [];
+    if (!list.length) list = plainItems(s, base);
+    if (edge) list = edgeItems(s, list, edge, step);
+  }
+  if (list.length > MAX_STEPS) throw new Error('it has too many height steps to tilt; use a simpler form');
+  const solids = [];
+  for (const it of list) {
+    const pieces = itemPieces(it);
+    if (pieces.length) solids.push({ colorId: it.colorId, solid: piecesDrawing(pieces).sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0) });
+  }
+  if (!solids.length) throw new Error('it has no area');
+  return { solids, stepped: true };
+}
+
+const reach3d = (a, box, z0, z1) => boxesOverlap(a.box, box) && Math.min(a.z1, z1) - Math.max(a.z0, z0) > EPS;
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
   const problems = [];
   const items = [];
   const meshItems = [];
+  const tilted = [];
   const step = EDGE_STEP[quality] || EDGE_STEP.preview;
 
   for (const s of shapes) {
@@ -590,6 +696,7 @@ function buildModel(shapes, quality) {
       continue;
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
+    if (s.tiltData) { tilted.push(s); continue; }
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
     if (isProfiled(s)) {
       try {
@@ -674,12 +781,37 @@ function buildModel(shapes, quality) {
 
   const outputs = []; // { colorId, mesh }
   let exact = 0;
+
+  // Tilted cutters: exact solids turned into place. They cut whatever they reach, in 3D.
+  const cutters3d = []; // { s, solid, box, z0, z1 }
+  for (const s of tilted.filter(isCutter)) {
+    try {
+      const { solids } = shapeSolids(s, step);
+      const ghosts = [];
+      for (const { solid } of solids) {
+        const placed = tiltSolid(solid, s.tiltData);
+        cutters3d.push({ s, solid: placed, box: s.tiltData.box, z0: s.tiltData.z0, z1: s.tiltData.z1 });
+        if (quality !== 'export') ghosts.push(meshOf(placed, quality));
+      }
+      if (ghosts.length) outputs.push({ colorId: CUT_ID, layerId: s.layerId ?? null, mesh: ghosts.length === 1 ? ghosts[0] : concatMeshes(ghosts) });
+    } catch (err) {
+      problems.push({ id: s.id, name: s.name, message: `could not be made a tilted cutter: ${err.message || 'its outline may cross itself'}` });
+    }
+  }
+  const cut3d = cutters3d.length ? {
+    reaches: (box, z0, z1) => cutters3d.some((c) => reach3d(c, box, z0, z1)),
+    apply: (solid, box, z0, z1) => {
+      for (const c of cutters3d) if (reach3d(c, box, z0, z1)) solid = solid.cut(c.solid);
+      return solid;
+    },
+  } : null;
+  const cutExact = (solid, it) => (cut3d && cut3d.reaches(it.box, it.z0, it.z1) ? cut3d.apply(solid, it.box, it.z0, it.z1) : solid);
   const late = []; // edged items the CAD engine couldn't round: built in steps with the bands
   for (const it of items) {
     if (it.overlap || it.stepped) continue;
     if (it.exact) {
       try {
-        const solid = it.exact();
+        const solid = cutExact(it.exact(), it);
         outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
         exact++;
       } catch (err) {
@@ -700,6 +832,7 @@ function buildModel(shapes, quality) {
           continue;
         }
       }
+      solid = cutExact(solid, it);
       outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
       exact++;
     } catch (err) {
@@ -720,11 +853,44 @@ function buildModel(shapes, quality) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
     }
   }
-  for (const m of bandMeshes(banded)) outputs.push({ colorId: m.colorId, layerId: m.layerId, mesh: { positions: m.positions, triangles: m.triangles } });
+  for (const m of bandMeshes(banded, cut3d, quality)) outputs.push({ colorId: m.colorId, layerId: m.layerId, mesh: { positions: m.positions, triangles: m.triangles } });
   const tBands = performance.now();
+
+  // Tilted shapes that print: turned into place, then cut by every cutter that reaches them (tilted
+  // ones as they are, straight ones made as solids for this).
+  let straightCutters = null;
+  const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && s.type !== 'mesh' && s.thickness > 0).flatMap((s) => {
+    try {
+      return shapeSolids(s, step).solids.map(({ solid }) => ({ s, solid, box: footprint(s), z0: s.z, z1: s.z + s.thickness }));
+    } catch (err) {
+      problems.push({ id: s.id, name: s.name, message: `can't cut tilted shapes: ${err.message || 'its outline may cross itself'}` });
+      return [];
+    }
+  }));
+  for (const s of tilted.filter((x) => !isCutter(x))) {
+    const td = s.tiltData;
+    try {
+      const { solids } = shapeSolids(s, step);
+      const cutters = [...cutters3d, ...straightCuts()].filter((c) => reach3d(c, td.box, td.z0, td.z1));
+      const perColor = new Map();
+      for (const { colorId, solid } of solids) {
+        let placed = tiltSolid(solid, td);
+        for (const c of cutters) placed = placed.cut(c.solid);
+        perColor.set(colorId, [...(perColor.get(colorId) || []), meshOf(placed, quality)]);
+      }
+      for (const [colorId, list] of perColor) outputs.push({ colorId, layerId: s.layerId ?? null, mesh: list.length === 1 ? list[0] : concatMeshes(list) });
+      exact++;
+      const other = [...items.filter((o) => !o.cutter), ...tilted.filter((o) => o !== s && !isCutter(o)).map((o) => ({ s: o, colorId: o.colorId, box: o.tiltData.box, z0: o.tiltData.z0, z1: o.tiltData.z1 }))]
+        .find((o) => o.s !== s && o.colorId !== s.colorId && reach3d(o, td.box, td.z0, td.z1));
+      if (other) problems.push({ id: s.id, name: s.name, message: `may overlap ${other.s.name}: tilted shapes aren't trimmed against other colors, so the slicer decides the color where they meet` });
+    } catch (err) {
+      problems.push({ id: s.id, name: s.name, message: `could not be made solid tilted: ${err.message || 'its outline may cross itself'}` });
+    }
+  }
 
   // Imported meshes are added as they are; they aren't trimmed against other colors yet.
   for (const mi of meshItems) {
+    if (cutters3d.some((c) => reach3d(c, mi.box, mi.z0, mi.z1))) problems.push({ id: mi.s.id, name: mi.s.name, message: 'is reached by a tilted cutter: imported models aren\'t cut yet' });
     const other = [...items, ...meshItems].find((o) => o !== mi && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
     outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
@@ -747,7 +913,7 @@ function buildModel(shapes, quality) {
   const colors = new Set(parts.map((p) => p.colorId).filter((c) => c !== CUT_ID)).size;
   const buildMs = Math.round(performance.now() - t0);
   const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
-  return { parts, problems, stats: { shapes: new Set([...items, ...meshItems].map((it) => it.s.id)).size, colors, triangles, buildMs, timing } };
+  return { parts, problems, stats: { shapes: new Set([...items, ...meshItems, ...tilted.map((s) => ({ s }))].map((it) => it.s.id)).size, colors, triangles, buildMs, timing } };
 }
 
 self.onmessage = async (ev) => {

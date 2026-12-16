@@ -5,6 +5,7 @@ import { changeDoc } from './document.js';
 import { layerById } from './layers.js';
 import { getMesh } from './meshStore.js';
 import { meshShapeFromTriangles } from '../io/meshShapes.js';
+import { canTilt, fullTurn, turnAngles, matMul, tiltData } from './geometry.js';
 
 const DEG = Math.PI / 180;
 const round = (v) => Math.round(v * 1000) / 1000;
@@ -59,6 +60,41 @@ export function spinShapes3d(ids, angle, [cx, cy]) {
     s.x = round(cx + dx * c - dy * sn);
     s.y = round(cy + dx * sn + dy * c);
     s.rotation = normalizeAngle((s.rotation || 0) + angle);
+  });
+}
+
+// Tilt drawn shapes by the world turn `m` (3×3, rows): their whole turn becomes m · (spin, tilt),
+// written back as a new spin and tilt. Several shapes also move around `pivot` ([x, y, z]); a
+// single one turns where it is. Each rests its lowest point on its base height afterwards.
+export function tiltShapes3d(ids, m, pivot = null) {
+  let n = 0;
+  eachShape(ids, (s) => {
+    if (!canTilt(s)) return;
+    if (pivot) {
+      const td = tiltData(s);
+      const c = td ? [td.center[0], td.center[1], td.center[2] + td.dz] : [s.x, s.y, s.z + s.thickness / 2];
+      const d = [c[0] - pivot[0], c[1] - pivot[1], c[2] - pivot[2]];
+      s.x = round(s.x + pivot[0] + m[0][0] * d[0] + m[0][1] * d[1] + m[0][2] * d[2] - c[0]);
+      s.y = round(s.y + pivot[1] + m[1][0] * d[0] + m[1][1] * d[1] + m[1][2] * d[2] - c[1]);
+    }
+    const a = turnAngles(matMul(m, fullTurn(s)));
+    s.rotation = normalizeAngle(a.spin);
+    const x = normalizeAngle(a.x), y = normalizeAngle(a.y);
+    if (Math.abs(x) < 1e-3 && Math.abs(y) < 1e-3) delete s.tilt;
+    else s.tilt = { x, y };
+    n++;
+  });
+  return n;
+}
+
+// Type a tilt: { x } and/or { y } in degrees. Both 0 takes the tilt off.
+export function setTilt(ids, patch) {
+  eachShape(ids, (s) => {
+    if (!canTilt(s)) return;
+    const t = { x: s.tilt?.x || 0, y: s.tilt?.y || 0 };
+    for (const k of ['x', 'y']) if (Number.isFinite(patch[k])) t[k] = normalizeAngle(patch[k]);
+    if (Math.abs(t.x) < 1e-3 && Math.abs(t.y) < 1e-3) delete s.tilt;
+    else s.tilt = t;
   });
 }
 

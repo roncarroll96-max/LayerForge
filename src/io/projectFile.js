@@ -116,6 +116,7 @@ export function parseProject(text, fileName = 'Untitled') {
         form: { kind: s.form.kind, ...(s.form.kind === 'taper' ? { top: Math.min(10, Math.max(0, num(s.form.top, 0))) } : {}) },
       } : {}),
       ...(s.cut ? { cut: true } : {}),
+      ...(s.tilt && (Number.isFinite(s.tilt.x) || Number.isFinite(s.tilt.y)) ? { tilt: { x: num(s.tilt.x, 0), y: num(s.tilt.y, 0) } } : {}),
       ...(s.revolve ? {
         revolve: { axis: ['center', 'right'].includes(s.revolve.axis) ? s.revolve.axis : 'left', angle: Math.min(360, Math.max(1, num(s.revolve.angle, 360))) },
       } : {}),

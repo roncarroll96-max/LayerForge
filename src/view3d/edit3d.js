@@ -15,9 +15,10 @@ import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js
 import {
   canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped,
   canForm, formOf, canCut, isCutter, revolveOf, sweepOf, solidRings, solidBBox, solidHit,
+  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale,
 } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
-import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
+import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, setTilt, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
 import { centerOnPlate } from '../core/shapeCommands.js';
@@ -31,7 +32,7 @@ const fmt = (v) => String(Math.round(v * 100) / 100);
 export const TOOLS_3D = {
   select: { key: 'Q', label: 'Select', hint: 'Click to select (a group comes along; click again for just that part, or Alt+click) · Shift adds · drag a selected object to slide it; let go over another object to rest on it · drag empty space to orbit' },
   move: { key: 'W', label: 'Move', hint: 'Drag an arrow to move along it, a square to slide in that plane; the blue arrow lifts above the layer · Shift snaps to 1 mm' },
-  rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin; the red and green rings tilt imported models (flat shapes only spin) · Shift snaps to 15°' },
+  rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin, the red and green rings to tilt · Shift snaps to 15°' },
   scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
 };
@@ -78,7 +79,8 @@ export function initEdit3d(viewport, sidePanel) {
     for (let i = 0; i < shapes.length; i++) {
       const s = shapes[i];
       if (!isShown(s) || isLocked(s)) continue;
-      const out = z < s.z ? s.z - z : z > s.z + s.thickness ? z - s.z - s.thickness : 0;
+      const [lo, hi] = solidSpan(s);
+      const out = z < lo ? lo - z : z > hi ? z - hi : 0;
       if (out > tol + 0.05) continue;
       if (!solidHit(s, [x, y], tol)) continue;
       const score = out * 1000 - i * 1e-6; // inside its height band first, then higher in the stack
@@ -92,8 +94,8 @@ export function initEdit3d(viewport, sidePanel) {
     if (!shapes.length) return null;
     const b = solidBBox(shapes);
     if (!b) return null;
-    const zMin = Math.min(...shapes.map((s) => s.z));
-    const zMax = Math.max(...shapes.map((s) => s.z + s.thickness));
+    const zMin = Math.min(...shapes.map((s) => solidSpan(s)[0]));
+    const zMax = Math.max(...shapes.map((s) => solidSpan(s)[1]));
     return { b, zMin, zMax, cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, cz: (zMin + zMax) / 2 };
   }
 
@@ -121,8 +123,11 @@ export function initEdit3d(viewport, sidePanel) {
     const [px, py, pz] = frame.map([info.cx, info.cy, anchorZ]);
     proxy.position.set(px, py, pz + lift);
     if (tool === 'scale' && single) {
-      const rot = (shapes[0].rotation || 0) * (frame.flip ? -1 : 1);
-      proxy.rotation.set(0, 0, rot * DEG);
+      // The handles follow the shape's own sides (tilted too), mirrored for face-down.
+      let R = fullTurn(shapes[0]);
+      if (frame.flip) R = R.map((row, r) => row.map((v, c) => v * (r === 1 ? 1 : -1) * (c === 1 ? 1 : -1)));
+      const m4 = new THREE.Matrix4().set(R[0][0], R[0][1], R[0][2], 0, R[1][0], R[1][1], R[1][2], 0, R[2][0], R[2][1], R[2][2], 0, 0, 0, 0, 1);
+      proxy.quaternion.setFromRotationMatrix(m4);
     }
     proxy.updateMatrixWorld(true);
 
@@ -138,6 +143,24 @@ export function initEdit3d(viewport, sidePanel) {
     const ringCount = shapes.reduce((n, s) => n + solidRings(s).reduce((m, r) => m + r.length, 0), 0);
     if (ringCount < 20000) {
       for (const s of shapes) {
+        const td = tiltData(s);
+        if (td) {
+          // A tilted shape: its outline at the bottom and top, turned into place.
+          const form = formOf(s);
+          for (const ring of td.standing) {
+            for (const u of [0, 1]) {
+              const f = form ? formScale(form, u) : 1;
+              if (f < 1e-4) continue;
+              const z = s.z + u * s.thickness;
+              const at = (p) => tiltPoint(td, [s.x + (p[0] - s.x) * f, s.y + (p[1] - s.y) * f, z]);
+              for (let i = 0; i < ring.length; i++) {
+                const a = at(ring[i]), c = at(ring[(i + 1) % ring.length]);
+                push(...a); push(...c);
+              }
+            }
+          }
+          continue;
+        }
         for (const ring of solidRings(s)) {
           for (const z of [s.z, s.z + s.thickness]) {
             for (let i = 0; i < ring.length; i++) {
@@ -165,10 +188,8 @@ export function initEdit3d(viewport, sidePanel) {
     if (tool === 'move' || tool === 'rotate' || tool === 'scale') {
       tc.setMode(tool === 'move' ? 'translate' : tool);
       tc.setSpace(tool === 'scale' && single ? 'local' : 'world');
-      const models = shapes.every((s) => s.type === 'mesh');
-      const tilt = tool === 'rotate' && models;
-      tc.showX = tool !== 'rotate' || tilt;
-      tc.showY = tool !== 'rotate' || tilt;
+      tc.showX = true;
+      tc.showY = true;
       tc.showZ = true;
       tc.showE = false;
       tc.showXYZE = false;
@@ -246,8 +267,9 @@ export function initEdit3d(viewport, sidePanel) {
             setStatus(`Turned ${s.ids.length} shape(s) by ${fmt(angle)}°`);
           }
         } else {
-          const n = tiltModels(s.ids, m, s.ids.length > 1 ? [cx, cy, cz] : null);
-          setStatus(n ? `Tilted ${n} model(s); the turn is now part of the model` : 'Only imported models can tilt; flat shapes only spin');
+          const pivot = s.ids.length > 1 ? [cx, cy, cz] : null;
+          const n = tiltShapes3d(s.ids, m, pivot) + tiltModels(s.ids, m, pivot);
+          setStatus(`Tilted ${n} shape(s) · the Tilt fields in the panel show the angles (Ctrl+Z to undo)`);
         }
       } else if (mode === 'scale') {
         const k = proxy.scale;
@@ -421,7 +443,7 @@ export function initEdit3d(viewport, sidePanel) {
     head.className = 'sel3d-title';
     head.textContent = shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`;
     const layers = [...new Set(shapes.map((s) => layerById(s.layerId)?.name || '?'))];
-    const zMin = Math.min(...shapes.map((s) => s.z)), zMax = Math.max(...shapes.map((s) => s.z + s.thickness));
+    const zMin = Math.min(...shapes.map((s) => solidSpan(s)[0])), zMax = Math.max(...shapes.map((s) => solidSpan(s)[1]));
     const info = document.createElement('p');
     info.className = 'hint small';
     info.textContent = `${layers.length === 1 ? `Layer ${layers[0]}` : `${layers.length} layers`} · from ${fmt(zMin)} to ${fmt(zMax)} mm`;
@@ -482,6 +504,7 @@ export function initEdit3d(viewport, sidePanel) {
     center.title = 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)';
     center.addEventListener('click', () => setStatus(centerOnPlate()));
     sidePanel.append(label, rest, center);
+    renderTilt(shapes);
     renderForm(shapes);
     renderShell(shapes);
     renderEdges(shapes);
@@ -516,6 +539,37 @@ export function initEdit3d(viewport, sidePanel) {
     input.addEventListener('keydown', (e) => e.stopPropagation());
     label.append(Object.assign(document.createElement('span'), { textContent: name }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: unit }));
     return label;
+  }
+
+  // ---------- tilt ----------
+  // Turned about the shape's own X and Y axes (geometry.js: shape.tilt). Typed here, or with the
+  // red and green rotate rings.
+  function renderTilt(shapes) {
+    sectionHead('Tilt');
+    const flat = shapes.filter(canTilt);
+    if (!flat.length) return note('Imported models tilt with the red and green rotate rings (E); the turn becomes part of the model.');
+    const ids = flat.map((s) => s.id);
+    const vals = (k) => flat.map((s) => Math.round((tiltOf(s)?.[k] || 0) * 100) / 100);
+    const same = (v) => (v.every((x) => x === v[0]) ? v[0] : '');
+    for (const [k, name, title] of [
+      ['x', 'Around X', 'Tip it forward or back, around its own X axis (degrees)'],
+      ['y', 'Around Y', 'Tip it left or right, around its own Y axis (degrees)'],
+    ]) {
+      sidePanel.appendChild(numRow(name, title, same(vals(k)), '°', (v) => setTilt(ids, { [k]: v }), { step: '15', min: '-360' }));
+    }
+    const tilted = flat.filter(tiltOf);
+    if (!tilted.length) return;
+    note('Tilted shapes rest their lowest point on their layer. They are made as exact solids and cut in 3D by any cutter they meet; they show from above in the 2D view.');
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'action-btn';
+    up.textContent = 'Stand upright';
+    up.title = 'Take the tilt off (its spin stays)';
+    up.addEventListener('click', () => {
+      setTilt(tilted.map((s) => s.id), { x: 0, y: 0 });
+      setStatus(`${who(tilted)}: upright again`);
+    });
+    sidePanel.appendChild(up);
   }
 
   // ---------- form: cone, pyramid, sphere, dome ----------

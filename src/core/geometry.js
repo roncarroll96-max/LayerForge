@@ -166,6 +166,99 @@ export function sweepData(s) {
   return { rings, open: rings.map(() => !closed), width: sw.width, profile: sw.profile };
 }
 
+// ---------- tilt ----------
+// shape.tilt = { x, y } (degrees): the shape is turned about its own X and Y axes (as drawn, before
+// its spin), around the middle of the object, and then rests its lowest point on its base height
+// (layer + lift). Its full turn is Rz(spin) · Ry(y) · Rx(x), so any 3D angle can be reached.
+// Imported models tilt differently: the turn is baked into the model (transform3d.js).
+export const canTilt = (s) => s.type !== 'mesh';
+export function tiltOf(s) {
+  const t = s.tilt;
+  if (!t || !canTilt(s)) return null;
+  const x = Number(t.x) || 0, y = Number(t.y) || 0;
+  return Math.abs(x) > 1e-6 || Math.abs(y) > 1e-6 ? { x, y } : null;
+}
+
+const RAD = Math.PI / 180;
+export const matMul = (a, b) => a.map((row) => [0, 1, 2].map((c) => row[0] * b[0][c] + row[1] * b[1][c] + row[2] * b[2][c]));
+export const rotX = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[1, 0, 0], [0, c, -n], [0, n, c]]; };
+export const rotY = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, 0, n], [0, 1, 0], [-n, 0, c]]; };
+export const rotZ = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, -n, 0], [n, c, 0], [0, 0, 1]]; };
+
+// The shape's whole turn (spin and tilt) as one rotation.
+export const fullTurn = (s) => matMul(rotZ(s.rotation || 0), matMul(rotY(tiltOf(s)?.y || 0), rotX(tiltOf(s)?.x || 0)));
+
+// Back from a whole turn to { spin, x, y } (degrees), rounded.
+export function turnAngles(R) {
+  const r = (v) => Math.round(v * 1000) / 1000;
+  const sy = -R[2][0];
+  if (Math.abs(sy) > 1 - 1e-9) {
+    // Straight up or down: the X tilt and the spin turn the same way, so it all goes into the spin.
+    return { spin: r(Math.atan2(-R[0][1], R[1][1]) / RAD), x: 0, y: r(Math.sign(sy) * 90) };
+  }
+  return { spin: r(Math.atan2(R[1][0], R[0][0]) / RAD), x: r(Math.atan2(R[2][1], R[2][2]) / RAD), y: r(Math.asin(sy) / RAD) };
+}
+
+function convexHull(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), q) <= 0) lower.pop(); lower.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), q) <= 0) upper.pop(); upper.push(q); }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+// Points around the object as it stands (untilted), in world mm: its outline at several heights
+// (scaled for a form), pushed out by any line or bar width.
+function standingPoints(s) {
+  const t = s.thickness, z0 = s.z ?? 0;
+  const form = formOf(s);
+  const pad = solidReach(s);
+  const us = form ? [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1] : [0, 1];
+  const rings = standingRings(s);
+  // Turned around the shape's own centre (a revolve's around its axis), which a spin keeps.
+  const [cx, cy] = revolveData(s)?.center || [s.x, s.y];
+  const pts = [];
+  for (const u of us) {
+    const f = form ? formScale(form, u) : 1;
+    const z = z0 + u * t;
+    if (f < 1e-4) { pts.push([s.x, s.y, z]); continue; }
+    for (const ring of rings) {
+      for (const [x, y] of ring) {
+        const px = form ? s.x + (x - s.x) * f : x, py = form ? s.y + (y - s.y) * f : y;
+        if (pad > 0) pts.push([px - pad, py - pad, z], [px + pad, py - pad, z], [px + pad, py + pad, z], [px - pad, py + pad, z]);
+        else pts.push([px, py, z]);
+      }
+    }
+  }
+  return { pts, center: [cx, cy, z0 + t / 2], rings };
+}
+
+// Where a tilted shape is in 3D: the turn m (rows) about `center`, then lifted by dz so its
+// lowest point is at its base height. rings: its outline seen from above (convex), z0..z1 its
+// height. The 3D build gets the same numbers (modelBuilder), so the two always agree.
+export function tiltData(s) {
+  const t = tiltOf(s);
+  if (!t) return null;
+  const r = s.rotation || 0;
+  const m = matMul(rotZ(r), matMul(rotY(t.y), matMul(rotX(t.x), rotZ(-r))));
+  const { pts, center, rings } = standingPoints(s);
+  const turned = pts.map((p) => tiltPoint({ m, center, dz: 0 }, p));
+  const zs = turned.map((p) => p[2]);
+  const lo = Math.min(...zs), hi = Math.max(...zs);
+  const z0 = s.z ?? 0;
+  const dz = z0 - lo;
+  const hull = convexHull(turned.map(([x, y]) => [x, y]));
+  return { m, center, dz, z0, z1: z0 + (hi - lo), rings: [hull], standing: rings };
+}
+
+// A point of the untilted object, where the tilt puts it.
+export function tiltPoint({ m, center: c, dz }, [x, y, z]) {
+  const d = [x - c[0], y - c[1], z - c[2]];
+  return [0, 1, 2].map((k) => c[k] + m[k][0] * d[0] + m[k][1] * d[1] + m[k][2] * d[2] + (k === 2 ? dz : 0));
+}
+
 // ---------- where a shape stands in 3D, seen from above ----------
 // Most shapes stand on their own outline; a revolved one on a circle around its axis and a swept
 // one on a band around its path. Used to pick and outline objects in the 3D view.
@@ -174,7 +267,8 @@ export function solidReach(s) {
   return sw ? sw.width / 2 : lineReach(s);
 }
 
-export function solidRings(s) {
+// Seen from above as it stands, before any tilt.
+function standingRings(s) {
   const rd = revolveData(s);
   if (rd) {
     const pts = [];
@@ -187,16 +281,29 @@ export function solidRings(s) {
   return worldRings(s);
 }
 
+export function solidRings(s) {
+  const td = tiltData(s);
+  return td ? td.rings : standingRings(s);
+}
+
+// Bottom and top of the object in 3D (a tilted one rests its lowest point on its base height).
+export function solidSpan(s) {
+  const td = tiltData(s);
+  return td ? [td.z0, td.z1] : [s.z ?? 0, (s.z ?? 0) + s.thickness];
+}
+
 export function solidBBox(shapes) {
   const all = [];
   for (const s of shapes) {
-    const pad = solidReach(s);
+    const pad = tiltOf(s) ? 0 : solidReach(s);
     for (const ring of solidRings(s)) for (const [x, y] of ring) all.push([x - pad, y - pad], [x + pad, y + pad]);
   }
   return all.length ? bboxOfPoints(all) : null;
 }
 
 export function solidHit(s, pt, tol) {
+  const td = tiltData(s);
+  if (td) return pointInPolygon(pt, td.rings[0]) || distanceToPolyline(pt, td.rings[0], true) <= tol;
   const rd = revolveData(s);
   if (rd) return Math.hypot(pt[0] - rd.center[0], pt[1] - rd.center[1]) <= rd.rmax + tol;
   const sd = sweepData(s);

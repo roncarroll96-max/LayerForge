@@ -11,7 +11,7 @@ import {
 import { askDeleteLayer } from './layerDialogs.js';
 import { findColor, customColors, colorHex } from '../core/colors.js';
 import { PALETTES } from '../core/palettes.js';
-import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE, formOf, isCutter, revolveOf, sweepOf } from '../core/geometry.js';
+import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE, formOf, isCutter, revolveOf, sweepOf, tiltOf } from '../core/geometry.js';
 import { icon } from './icons.js';
 import {
   combineSelected, breakApartSelected,
@@ -44,7 +44,7 @@ export function initPropertiesPanel(body, title) {
   function render() {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '') + ':' + (s.lift || 0)
-      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '') + JSON.stringify(s.edge || '') + JSON.stringify([s.form, s.cut, s.revolve, s.sweep])).join('|') || 'none')
+      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '') + JSON.stringify(s.edge || '') + JSON.stringify([s.form, s.cut, s.revolve, s.sweep, s.tilt])).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
       + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
@@ -899,6 +899,7 @@ export function initPropertiesPanel(body, title) {
     // 3D settings made in the 3D view or the Revolve / Sweep tab: what they are, and a way back.
     const extras = [
       { has: formOf, text: (s) => ({ taper: `tapers to ${Math.round((s.form.top ?? 0) * 100)} % at the top`, sphere: 'a sphere', dome: 'a dome' })[s.form.kind], off: 'Straight sides', drop: (s) => { delete s.form; }, where: '3D view' },
+      { has: tiltOf, text: (s) => `tilted ${fmt(s.tilt.x || 0)}° around X and ${fmt(s.tilt.y || 0)}° around Y (shown from above, in its tilted place)`, off: 'Stand upright', drop: (s) => { delete s.tilt; }, where: '3D view' },
       { has: isCutter, text: () => 'a cutter (prints nothing, cuts what it overlaps)', off: 'Print it again', drop: (s) => { delete s.cut; }, where: '3D view' },
       { has: revolveOf, text: (s) => `revolved around its ${({ left: 'left edge', center: 'middle', right: 'right edge' })[s.revolve.axis]}`, off: 'Flat again', drop: (s) => { delete s.revolve; }, where: 'Revolve / Sweep tab' },
       { has: sweepOf, text: (s) => `swept: a ${s.sweep.profile === 'v' ? 'V' : s.sweep.profile === 'half' ? 'half-round' : s.sweep.profile} bar ${fmt(s.sweep.width)} mm wide`, off: 'Flat again', drop: (s) => { delete s.sweep; }, where: 'Revolve / Sweep tab' },

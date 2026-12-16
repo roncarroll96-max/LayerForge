@@ -4,7 +4,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
 import { isShown, isExported, layerShown } from '../core/layers.js';
 import { shapePieces, outlinePieces } from '../core/shapeOps.js';
-import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf } from '../core/geometry.js';
+import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, tiltData, solidSpan } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createLogger } from '../core/log.js';
@@ -24,15 +24,39 @@ export function modelShapes({ forExport = false } = {}) {
       const rd = revolveData(c), sd = sweepData(c);
       if (rd) c.revolveData = rd;
       if (sd) c.sweepData = sd;
+      const td = tiltData(c);
+      if (td) c.tiltData = { m: td.m, center: td.center, dz: td.dz, z0: td.z0, z1: td.z1, box: bbox(td.rings[0]) };
       return c;
     });
   if (!appState.doc.faceDown) return shapes;
-  const total = Math.max(0, ...shapes.map((s) => s.z + s.thickness));
+  const total = Math.max(0, ...shapes.map((s) => (s.tiltData ? s.tiltData.z1 : s.z + s.thickness)));
   return shapes.map((s) => faceDown(s, total));
+}
+
+function bbox(ring) {
+  const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+  return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
 }
 
 function faceDown(s, total) {
   const z = total - (s.z + s.thickness);
+  // Turned over (x -> -x, z -> total - z): the tilt is seen in the mirror too, F·m·F with
+  // F = diag(-1, 1, -1), and its lift runs the other way.
+  if (s.tiltData) {
+    const td = s.tiltData;
+    const F = [-1, 1, -1];
+    s = {
+      ...s,
+      tiltData: {
+        m: td.m.map((row, r) => row.map((v, c) => v * F[r] * F[c])),
+        center: [-td.center[0], td.center[1], total - td.center[2]],
+        dz: -td.dz,
+        z0: total - td.z1,
+        z1: total - td.z0,
+        box: { minX: -td.box.maxX, maxX: -td.box.minX, minY: td.box.minY, maxY: td.box.maxY },
+      },
+    };
+  }
   // Turned over, a shell open at the top is open at the bottom.
   if (s.shell) s = { ...s, shell: { ...s.shell, open: { top: 'bottom', bottom: 'top' }[s.shell.open] || s.shell.open } };
   if (s.edge) s = { ...s, edge: { ...s.edge, where: { top: 'bottom', bottom: 'top' }[s.edge.where] || s.edge.where } };
@@ -67,7 +91,7 @@ function faceDown(s, total) {
 export function printFrame() {
   const heights = resolveHeights();
   const shown = appState.doc.shapes.filter(isShown);
-  const total = Math.max(0, ...shown.map((s) => (heights.get(s.id) ?? 0) + s.thickness));
+  const total = Math.max(0, ...shown.map((s) => solidSpan({ ...s, z: heights.get(s.id) ?? 0 })[1]));
   const flip = !!appState.doc.faceDown;
   return { flip, total, map: ([x, y, z]) => (flip ? [-x, y, total - z] : [x, y, z]) };
 }

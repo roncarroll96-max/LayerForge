@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe, is2dMode } from '../core/appState.js';
-import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld } from '../core/geometry.js';
+import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld, tiltData } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
@@ -295,6 +295,34 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.setLineDash([]);
   }
 
+  // A tilted shape: where it stands seen from above (filled, light), and its outline as drawn
+  // (dashed), which is what the handles and the node tool change.
+  function drawTilted(shape, hex) {
+    const td = tiltData(shape);
+    ctx.beginPath();
+    td.rings[0].map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+    ctx.save();
+    ctx.globalAlpha *= isCutter(shape) ? 0.15 : 0.45;
+    ctx.fillStyle = isCutter(shape) ? '#ef5b5b' : hex;
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = isCutter(shape) ? '#ef5b5b' : hex;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    tracePath(shape);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const b = td.rings[0].map(view.toScreen);
+    const top = b.reduce((p, q) => (q[1] < p[1] ? q : p));
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.font = '600 11px Segoe UI, sans-serif';
+    ctx.fillText(`tilted ${Math.round(shape.tilt.x || 0)}°, ${Math.round(shape.tilt.y || 0)}°`, top[0] + 4, top[1] - 4);
+  }
+
   // A swept shape seen from above: the bar's band along its outline, the path dashed inside it.
   function drawSweep(shape, hex) {
     const sd = sweepData(shape);
@@ -341,6 +369,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
       if (!isShown(shape)) continue;
       ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : dim && shape.layerId !== dim ? 0.25 : 1;
       const hex = colorHex(shape.colorId);
+      if (tiltData(shape)) { drawTilted(shape, hex); continue; }
       if (isCutter(shape)) { drawCutter(shape); continue; }
       if (sweepOf(shape)) { drawSweep(shape, hex); continue; }
       if (revolveOf(shape)) revolved.push(shape);
