@@ -105,6 +105,13 @@ export function parseProject(text, fileName = 'Untitled') {
       ...(s.shell && Number.isFinite(s.shell.wall) && s.shell.wall > 0 ? {
         shell: { wall: s.shell.wall, open: ['bottom', 'none'].includes(s.shell.open) ? s.shell.open : 'top' },
       } : {}),
+      ...(s.edge && Number.isFinite(s.edge.size) && s.edge.size > 0 ? {
+        edge: {
+          kind: s.edge.kind === 'chamfer' ? 'chamfer' : 'fillet',
+          size: s.edge.size,
+          where: ['bottom', 'both'].includes(s.edge.where) ? s.edge.where : 'top',
+        },
+      } : {}),
     });
   }
   // Drop links to shapes that didn't load.

@@ -12,7 +12,7 @@ import {
   setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes,
 } from '../core/document.js';
 import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
-import { hitTest, worldRings, shapesBBox, canShell, shellOf, shellLayers } from '../core/geometry.js';
+import { hitTest, worldRings, shapesBBox, canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
@@ -480,6 +480,102 @@ export function initEdit3d(viewport, sidePanel) {
     center.addEventListener('click', () => setStatus(centerOnPlate()));
     sidePanel.append(label, rest, center);
     renderShell(shapes);
+    renderEdges(shapes);
+  }
+
+  // ---------- edges: fillet / chamfer ----------
+  // Round or bevel where the outline meets the top and/or bottom face (see geometry.js:
+  // shape.edge). Once applied, changing the settings updates it straight away, like Shell.
+  const edgeDraft = { kind: 'fillet', size: 1, where: 'top' };
+  const KIND_LABELS = { fillet: 'Fillet (rounded)', chamfer: 'Chamfer (bevelled)' };
+  const WHERE_LABELS = { top: 'Top', bottom: 'Bottom', both: 'Top and bottom' };
+
+  function renderEdges(shapes) {
+    const head = document.createElement('div');
+    head.className = 'sel3d-section';
+    head.textContent = 'Edges';
+    sidePanel.appendChild(head);
+    if (!shapes.every(canEdge)) {
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small',
+        textContent: shapes.some((s) => s.type === 'mesh') ? 'Imported models can\'t be filleted.' : 'Open lines can\'t be filleted: close them first.',
+      }));
+      return;
+    }
+    const ids = shapes.map((s) => s.id);
+    const edged = shapes.filter(edgeOf);
+    const all = edged.length === shapes.length;
+    const cur = all ? edged[0].edge : edgeDraft;
+    const set = (patch) => {
+      Object.assign(edgeDraft, patch);
+      if (all) updateShapes(ids, (s) => { s.edge = { ...s.edge, ...patch }; });
+      else renderSidePanel();
+    };
+    const selectRow = (name, title, labels, value, onSet) => {
+      const label = document.createElement('label');
+      label.className = 'field';
+      label.title = title;
+      const sel = document.createElement('select');
+      sel.className = 'palette-select';
+      for (const [v, t] of Object.entries(labels)) sel.add(new Option(t, v));
+      sel.value = value;
+      sel.addEventListener('change', () => onSet(sel.value));
+      sel.addEventListener('keydown', (e) => e.stopPropagation());
+      label.append(Object.assign(document.createElement('span'), { textContent: name }), sel);
+      return label;
+    };
+
+    const kindRow = selectRow('Type', 'Fillet rounds the edge; chamfer cuts it at 45°', KIND_LABELS, cur.kind, (v) => set({ kind: v }));
+    const sizeLabel = document.createElement('label');
+    sizeLabel.className = 'field';
+    sizeLabel.title = 'The fillet\'s radius, or how far the chamfer cuts in';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = '0.1';
+    input.min = '0.1';
+    const sameSize = edged.every((s) => s.edge.size === cur.size);
+    input.value = all && !sameSize ? '' : fmt(cur.size);
+    if (all && !sameSize) input.placeholder = 'mixed';
+    input.addEventListener('change', () => {
+      const v = Number(input.value);
+      if (v > 0) set({ size: v }); else setStatus('The size must be more than 0 mm', true);
+    });
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    sizeLabel.append(Object.assign(document.createElement('span'), { textContent: 'Size' }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: 'mm' }));
+    const whereRow = selectRow('Where', 'Which outline edges, as the object is designed (face-down printing turns it over)', WHERE_LABELS, cur.where, (v) => set({ where: v }));
+    sidePanel.append(kindRow, sizeLabel, whereRow);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = all ? 'action-btn' : 'action-btn primary';
+    const verb = edgeDraft.kind === 'chamfer' ? 'Chamfer' : 'Fillet';
+    btn.textContent = all ? 'Sharp edges' : edged.length ? `${verb} all` : verb;
+    btn.title = all ? 'Take the fillet or chamfer off' : 'Round or bevel the edges with these settings';
+    btn.addEventListener('click', () => {
+      const who = shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`;
+      if (all) {
+        updateShapes(ids, (s) => { delete s.edge; });
+        setStatus(`${who}: sharp edges again`);
+      } else {
+        const v = Number(input.value) > 0 ? Number(input.value) : edgeDraft.size;
+        edgeDraft.size = v;
+        const edge = { ...edgeDraft };
+        updateShapes(ids, (s) => { s.edge = { ...edge }; });
+        setStatus(`${who}: ${edge.kind} ${fmt(v)} mm on the ${WHERE_LABELS[edge.where].toLowerCase()} edges (Ctrl+Z to undo)`);
+      }
+    });
+    sidePanel.appendChild(btn);
+
+    // Thinner than the size allows: say what it is limited to.
+    const draft = all ? cur : edgeDraft;
+    const limited = shapes.filter((s) => edgeClamped(draft, s.thickness));
+    if (limited.length) {
+      const max = Math.min(...limited.map((s) => edgeSize(draft, s.thickness)));
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small warn-text',
+        textContent: `${limited.length === shapes.length ? 'It is' : `${limited.length} of these are`} too thin for ${fmt(draft.size)} mm${draft.where === 'both' ? ' on both faces' : ''}, so the edge stops at ${fmt(max)} mm.`,
+      }));
+    }
   }
 
   // ---------- shell ----------

@@ -11,7 +11,7 @@ import {
 import { askDeleteLayer } from './layerDialogs.js';
 import { findColor, customColors, colorHex } from '../core/colors.js';
 import { PALETTES } from '../core/palettes.js';
-import { isClosed, isFilled, hasLine, lineColorId, shellOf, DEFAULT_LINE } from '../core/geometry.js';
+import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE } from '../core/geometry.js';
 import { icon } from './icons.js';
 import {
   combineSelected, breakApartSelected,
@@ -44,7 +44,7 @@ export function initPropertiesPanel(body, title) {
   function render() {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '') + ':' + (s.lift || 0)
-      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '')).join('|') || 'none')
+      + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '') + JSON.stringify(s.edge || '')).join('|') || 'none')
       + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
       + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
@@ -879,6 +879,21 @@ export function initPropertiesPanel(body, title) {
       buttonGrid([cmdButton('Remove shell', 'Make it solid again', () => {
         updateShapes(shelled.map((s) => s.id), (s) => { delete s.shell; });
         return 'Solid again';
+      })], 1);
+    }
+    // Rounded or bevelled edges (also set up in the 3D view's panel).
+    const edged = shapes.filter(edgeOf);
+    if (edged.length) {
+      const e = edged[0].edge;
+      const same = edged.every((s) => s.edge.kind === e.kind && s.edge.size === e.size && s.edge.where === e.where);
+      const what = same ? `${e.kind === 'chamfer' ? 'chamfer' : 'fillet'} ${fmt(e.size)} mm, ${EDGE_WHERE_TEXT[e.where]}` : 'different settings';
+      host.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small',
+        textContent: `${edged.length === shapes.length ? (shapes.length === 1 ? 'Edges' : 'All edged') : `${edged.length} of ${shapes.length} edged`}: ${what}. Change it in the 3D view.`,
+      }));
+      buttonGrid([cmdButton('Sharp edges', 'Take the fillet or chamfer off', () => {
+        updateShapes(edged.map((s) => s.id), (s) => { delete s.edge; });
+        return 'Sharp edges again';
       })], 1);
     }
     const layerIds = new Set(shapes.map((s) => s.layerId));

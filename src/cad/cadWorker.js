@@ -5,8 +5,11 @@ import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
 } from 'replicad';
-import { localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers } from '../core/geometry.js';
-import { shapePieces, shapeParts, subtractPieces, mergePieces, piecesArea, growPieces } from '../core/shapeOps.js';
+import {
+  localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
+  edgeOf, edgeSize, edgeInset,
+} from '../core/geometry.js';
+import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces } from '../core/shapeOps.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
@@ -302,6 +305,62 @@ function shellItems(s, base, wall, { floor, ceiling }) {
   return out;
 }
 
+// ---------- edges: fillet / chamfer (see geometry.js: shape.edge) ----------
+// A plain shape that overlaps nothing gets an exact CAD fillet or chamfer on its top/bottom
+// outline. Anything else (overlaps, lines, shells, or a fillet the CAD engine can't make) is
+// built in fine height steps instead, the outline pulled in a little more on each one, as a
+// slicer would print it anyway.
+const EDGE_STEP = { preview: 0.2, export: 0.1 };
+
+// Height cuts of an edged shape (local, 0 = its bottom): fine steps through the rounded or
+// bevelled parts, one band for the straight middle. Returns [{ z0, z1, inset }].
+function edgeSteps(edge, t, step) {
+  const size = edgeSize(edge, t);
+  const n = Math.max(1, Math.min(64, Math.ceil(size / step)));
+  const cuts = new Set([0, t]);
+  for (let k = 0; k <= n; k++) {
+    if (edge.where !== 'top') cuts.add((size * k) / n);
+    if (edge.where !== 'bottom') cuts.add(t - (size * k) / n);
+  }
+  const zs = [...cuts].sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i + 1 < zs.length; i++) {
+    if (zs[i + 1] - zs[i] > EPS) out.push({ z0: zs[i], z1: zs[i + 1], inset: edgeInset(edge, t, (zs[i] + zs[i + 1]) / 2) });
+  }
+  return out;
+}
+
+// One shape's items, cut into edge steps: each keeps what it prints, inside the pulled-in outline.
+function edgeItems(s, own, edge, step) {
+  const total = shapePieces(s);
+  const inner = new Map();
+  const insetOf = (d) => { if (!inner.has(d)) inner.set(d, growPieces(total, -d, 'round')); return inner.get(d); };
+  const out = [];
+  for (const st of edgeSteps(edge, s.thickness, step)) {
+    const z0 = s.z + st.z0, z1 = s.z + st.z1;
+    for (const it of own) {
+      const a = Math.max(z0, it.z0), b = Math.min(z1, it.z1);
+      if (b - a <= EPS) continue;
+      const pieces = st.inset > EPS ? intersectPieces(itemPieces(it), insetOf(st.inset)) : itemPieces(it);
+      if (pieces.length) out.push({ ...it, z0: a, z1: b, pieces, parts: true, stepped: true, edge: undefined });
+    }
+  }
+  return out;
+}
+
+// The exact version: fillet or chamfer the solid's outline edges at its top and/or bottom.
+function edgeSolid(solid, it) {
+  const { edge } = it;
+  const t = it.z1 - it.z0;
+  // A fillet the full height (or half each, for both) leaves no side face: the CAD engine can't
+  // make that, so stay just short of it.
+  const size = Math.min(edgeSize(edge, t), (edge.where === 'both' ? t / 2 : t) - 0.01);
+  if (!(size > 0.01)) throw new Error('too small');
+  const at = (z) => (f) => f.inPlane('XY', z);
+  const finder = edge.where === 'top' ? at(it.z1) : edge.where === 'bottom' ? at(it.z0) : (e) => e.either([at(it.z0), at(it.z1)]);
+  return edge.kind === 'chamfer' ? solid.chamfer(size, finder) : solid.fillet(size, finder);
+}
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
@@ -341,6 +400,36 @@ function buildModel(shapes, quality) {
     }
   }
 
+  // Edged shapes: one plain item tries the exact fillet/chamfer (below); others go in steps now.
+  const step = EDGE_STEP[quality] || EDGE_STEP.preview;
+  const stepsFor = (it) => {
+    try {
+      return edgeItems(it.s, [{ ...it, edge: undefined }], it.edge, step);
+    } catch (err) {
+      problems.push({ id: it.s.id, name: it.s.name, message: `could not round its edges: ${err.message || 'its outline may cross itself'}` });
+      return [{ ...it, edge: undefined }];
+    }
+  };
+  {
+    const done = new Set();
+    const list = [];
+    for (const it of items) {
+      const edge = edgeOf(it.s);
+      if (!edge) { list.push(it); continue; }
+      if (done.has(it.s)) continue;
+      done.add(it.s);
+      const own = items.filter((o) => o.s === it.s);
+      if (own.length === 1 && !it.parts) { list.push({ ...it, edge }); continue; }
+      try {
+        list.push(...edgeItems(it.s, own, edge, step));
+      } catch (err) {
+        problems.push({ id: it.s.id, name: it.s.name, message: `could not round its edges: ${err.message || 'its outline may cross itself'}` });
+        list.push(...own);
+      }
+    }
+    items.splice(0, items.length, ...list);
+  }
+
   // Which shapes overlap another shape (in 2D and in height)?
   const overlaps = (a, b) => Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > EPS && boxesOverlap(a.box, b.box);
   for (let i = 0; i < items.length; i++) {
@@ -351,11 +440,21 @@ function buildModel(shapes, quality) {
 
   const outputs = []; // { colorId, mesh }
   let exact = 0;
+  const late = []; // edged items the CAD engine couldn't round: built in steps with the bands
   for (const it of items) {
-    if (it.overlap) continue;
+    if (it.overlap || it.stepped) continue;
     try {
       const drawing = it.parts ? piecesDrawing(it.pieces) : shapeDrawing(it.s);
-      const solid = drawing.sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
+      let solid = drawing.sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
+      if (it.edge) {
+        try {
+          solid = edgeSolid(solid, it);
+        } catch (err) {
+          log(`exact ${it.edge.kind} failed for ${it.s.name}, using steps:`, err?.message || err);
+          late.push(...stepsFor(it));
+          continue;
+        }
+      }
       outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
       exact++;
     } catch (err) {
@@ -365,8 +464,8 @@ function buildModel(shapes, quality) {
   const tExact = performance.now();
 
   const banded = [];
-  for (const it of items) {
-    if (!it.overlap) continue;
+  for (const it of [...items.map((x) => (x.overlap && x.edge ? stepsFor(x) : [x])).flat(), ...late]) {
+    if (!it.overlap && !it.stepped) continue;
     try {
       const pieces = itemPieces(it);
       if (!pieces.length) throw new Error('it has no area');

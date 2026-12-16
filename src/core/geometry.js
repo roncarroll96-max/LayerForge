@@ -41,6 +41,7 @@ export function copyStyle(from, to) {
   if (styleable(from) && from.noFill) to.noFill = true; else delete to.noFill;
   if (hasLine(from)) to.stroke = { ...from.stroke }; else delete to.stroke;
   if (shellOf(from)) to.shell = { ...from.shell }; else delete to.shell;
+  if (edgeOf(from)) to.edge = { ...from.edge }; else delete to.edge;
   return to;
 }
 
@@ -59,6 +60,31 @@ export function shellLayers(shell, t) {
   const floor = shell.open === 'bottom' ? 0 : shell.wall;
   const ceiling = shell.open === 'top' ? 0 : shell.wall;
   return floor + ceiling < t - 1e-4 ? { floor, ceiling } : null;
+}
+
+// ---------- edges: fillet / chamfer (3D) ----------
+// shape.edge = { kind: 'fillet' | 'chamfer', size (mm), where: 'top' | 'bottom' | 'both' } rounds
+// or bevels the shape's outline where it meets its top and/or bottom face. Closed flat shapes only.
+export const EDGE_KINDS = ['fillet', 'chamfer'];
+export const EDGE_WHERE = ['top', 'bottom', 'both'];
+export const EDGE_WHERE_TEXT = { top: 'top edges', bottom: 'bottom edges', both: 'top and bottom edges' };
+export const canEdge = (s) => isClosed(s) && s.type !== 'mesh';
+export const edgeOf = (s) => (canEdge(s) && s.edge?.size > 0 && EDGE_KINDS.includes(s.edge.kind) ? s.edge : null);
+
+// The size used on a shape of thickness t: never more than the thickness (half of it for both).
+export const edgeSize = (edge, t) => Math.min(edge.size, edge.where === 'both' ? t / 2 : t);
+export const edgeClamped = (edge, t) => edgeSize(edge, t) < edge.size - 1e-6;
+
+// How far the outline is pulled in at height z (0 = the shape's bottom, t = its top).
+export function edgeInset(edge, t, z) {
+  const r = edgeSize(edge, t);
+  const at = (d) => {
+    if (d >= r) return 0;
+    if (edge.kind === 'chamfer') return r - d;
+    const k = r - d;
+    return r - Math.sqrt(Math.max(0, r * r - k * k));
+  };
+  return Math.max(edge.where === 'bottom' ? 0 : at(t - z), edge.where === 'top' ? 0 : at(z));
 }
 
 // Outline in local coordinates (centred, unrotated).
