@@ -8,7 +8,7 @@ import { TOOL_INFO } from './view2d/tools2d.js';
 import { createViewport } from './view3d/viewport.js';
 import { initEdit3d } from './view3d/edit3d.js';
 import { initToolStrip } from './ui/toolStrip.js';
-import { initBooleanTools } from './ui/booleanTools.js';
+import { initBooleanTools, initBooleanBar } from './ui/booleanTools.js';
 import { initPropertiesPanel } from './ui/propertiesPanel.js';
 import { initObjectsPanel } from './ui/objectsPanel.js';
 import { initPanelResize } from './ui/panelResize.js';
@@ -36,6 +36,7 @@ initToolStrip(document.getElementById('toolStrip'), {
   onFit: () => view2d.fitPlate(),
   afterTools: (strip) => initBooleanTools(strip, strip.parentElement),
 });
+initBooleanBar(document.getElementById('toolStrip').parentElement, TOOL_INFO);
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
 const appEl = document.getElementById('app');

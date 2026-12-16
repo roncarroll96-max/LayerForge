@@ -380,3 +380,62 @@ function thumbSvg(option, box, units) {
   </svg>`;
 }
 
+
+// ---------- the Boolean Operations toolbar ----------
+// A horizontal bar along the top of the 2D view: every Boolean operation as its own button, then
+// the two Split tools (cut shapes apart along a straight or a freehand line).
+const SPLIT_ICONS = {
+  split: '<rect x="4.5" y="4.5" width="15" height="15"/><path class="ba-cut" d="M2 21L22 3"/>',
+  splitFree: '<rect x="4.5" y="4.5" width="15" height="15"/><path class="ba-cut" d="M3 7c5 0 8 2 9 5s4 5 1 9"/>',
+};
+const BAR_OPS = ['union', 'subtract', 'intersect', 'weld', 'assistant'];
+const BAR_TOOLS = ['split', 'splitFree'];
+
+export function initBooleanBar(viewEl, toolInfo) {
+  const bar = document.createElement('div');
+  bar.className = 'view-bar boolean-bar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'Boolean operations');
+  bar.innerHTML = '<span class="bar-label">Boolean</span>';
+  const opButtons = {};
+  for (const op of BAR_OPS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tool-btn';
+    b.innerHTML = iconSvg(op);
+    b.setAttribute('aria-label', BOOLEAN_OPS[op].label);
+    b.addEventListener('click', () => runBoolean(op));
+    bar.appendChild(b);
+    opButtons[op] = b;
+  }
+  bar.appendChild(Object.assign(document.createElement('span'), { className: 'bar-sep' }));
+  const toolButtons = {};
+  for (const tool of BAR_TOOLS) {
+    const info = toolInfo[tool];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tool-btn';
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${SPLIT_ICONS[tool]}</svg>`;
+    b.title = `${info.label} (${info.key}): cut a shape into separate shapes along a ${tool === 'split' ? 'straight' : 'freehand'} line you draw across it`;
+    b.setAttribute('aria-label', info.label);
+    b.addEventListener('click', () => setState({ tool: appState.tool === tool ? 'select' : tool }));
+    bar.appendChild(b);
+    toolButtons[tool] = b;
+  }
+  viewEl.appendChild(bar);
+
+  function refresh() {
+    const units = booleanUnits();
+    for (const [op, b] of Object.entries(opButtons)) {
+      const info = BOOLEAN_OPS[op];
+      const reason = booleanReason(op, units);
+      b.classList.toggle('unavailable', !!reason);
+      b.title = `${info.label} (${info.keys}): ${info.title}${reason ? `\nNot available: ${reason}` : ''}`;
+    }
+    for (const [tool, b] of Object.entries(toolButtons)) b.classList.toggle('active', appState.tool === tool);
+  }
+  subscribe((s, patch) => {
+    if ('selection' in patch || 'docVersion' in patch || 'tool' in patch) refresh();
+  });
+  refresh();
+}

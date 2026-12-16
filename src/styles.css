@@ -443,6 +443,10 @@ body.drop-hot::after {
 .tool-btn .ba-fill, .boolean-item .ba-fill { fill: currentColor; fill-opacity: 0.35; stroke-width: 2; }
 .tool-btn .ba-arrow { fill: currentColor; stroke: none; }
 .boolean-btn { position: relative; }
+.boolean-bar { top: 32px; left: 82px; gap: 2px; background: rgba(29, 32, 39, 0.94); border-radius: 8px; }
+.boolean-bar .bar-label { padding: 0 6px 0 4px; }
+.boolean-bar .bar-sep { width: 1px; align-self: stretch; margin: 3px 4px; background: var(--line); }
+.tool-btn .ba-cut { stroke: #ef5b5b; stroke-width: 1.8; }
 .tool-btn.unavailable { opacity: 0.4; }
 .boolean-menu {
   position: absolute; z-index: 20; min-width: 250px; padding: 4px;

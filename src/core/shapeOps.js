@@ -250,3 +250,27 @@ export function evenOddPieces(shapes) {
   const rings = shapes.flatMap((s) => shapePieces(s).flatMap((pc) => [pc.outer, ...pc.holes]));
   return piecesFromRings(rings, 'evenodd');
 }
+
+// Split pieces along an open cut line (world mm, at least two points). Returns the parts as
+// [{ pieces, touched }]: every piece the line cuts through, or that it touches, is its own part;
+// pieces the line misses stay together as one part (touched: false). The cut has no width: each
+// side is cut back by a hair (KERF) and then grown back to the centre of the cut, so the parts
+// meet exactly along the line. Returns null when the line doesn't divide anything.
+const KERF = 0.01; // mm
+export function splitPieces(pieces, cutLine) {
+  if (!pieces.length || cutLine.length < 2) return null;
+  const strip = strokePieces([cutLine], [true], KERF, { join: 'miter', cap: 'square' });
+  if (!strip.length) return null;
+  const apart = subtractPieces(pieces, strip);
+  if (apart.length <= pieces.length) return null; // the line ends inside, or misses
+  const near = growPieces(strip, KERF, 'sharp');
+  const parts = [];
+  const untouched = [];
+  for (const pc of apart) {
+    if (!intersectPieces([pc], near).length) { untouched.push(pc); continue; }
+    const back = intersectPieces(growPieces([pc], KERF / 2, 'sharp'), pieces);
+    parts.push({ pieces: back.length ? back : [pc], touched: true });
+  }
+  if (untouched.length) parts.push({ pieces: untouched, touched: false });
+  return parts.length > 1 ? parts : null;
+}

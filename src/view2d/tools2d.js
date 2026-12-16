@@ -16,6 +16,7 @@ import { setStatus } from '../ui/shell.js';
 import { canConvertToPath, convertToPath } from '../core/nodeCommands.js';
 import { showObjectMenu } from '../ui/objectMenu.js';
 import { createText, focusTextEditor } from '../text/textCommands.js';
+import { splitAlong } from '../core/splitCommands.js';
 import { createLogger } from '../core/log.js';
 import { isShown, isLocked } from '../core/layers.js';
 
@@ -47,6 +48,8 @@ export const TOOL_INFO = {
   line: { label: 'Line', key: 'L', hint: 'Click point after point for a line with straight segments · double-click or Enter to finish · click the first point to close and fill · Backspace removes the last point · Shift: 15° steps · a single drag draws one straight line · Escape cancels' },
   text: { label: 'Text', key: 'T', hint: 'Click where the text should start, then type in the panel on the right' },
   pencil: { label: 'Pencil (freehand)', key: 'F', hint: 'Hold the mouse button down and draw: the stroke becomes a smooth curved path · end where you started to close and fill it · draw slowly for more detail · Escape leaves the tool' },
+  split: { label: 'Split with a line', key: 'K', hint: 'Drag a straight line across a shape (or click where it starts, then where it ends) to cut it into separate shapes · Shift: 15° steps · start and end outside the shape · with shapes selected, only those are cut · Escape leaves the tool' },
+  splitFree: { label: 'Split freehand', key: 'J', hint: 'Hold the mouse button down and draw across a shape: it is cut along your stroke into separate shapes · start and end outside the shape · with shapes selected, only those are cut · Escape leaves the tool' },
   pen: { label: 'Pen', key: 'P', hint: 'Click for a corner, drag for a curve · click the first point or double-click to close and fill · Enter keeps it as an open line · Backspace removes the last point' },
 };
 
@@ -468,6 +471,61 @@ export function createTools(view) {
     setStatus(`Drew a ${closed ? 'closed shape' : 'line'} with ${nodes.length} nodes · Node edit (A) to adjust it`);
   }
 
+  // ---------- split tools ----------
+  // Split with a line: drag from one side to the other, or click the start and then the end.
+  // Split freehand: draw the cut like the pencil. The tools stay on for the next cut.
+  const CUT_COLOR = '#ef5b5b';
+
+  function runSplit(cut) {
+    const msg = splitAlong(cut);
+    if (msg) setStatus(msg, msg.startsWith('The line'));
+  }
+
+  function splitLineDown({ e, world }) {
+    const p = view.snapPoint(world, e);
+    if (draw?.cut) {
+      // second click: the end of the line
+      const end = e.shiftKey ? constrainAngle(draw.cut[0], p) : p;
+      const cut = [draw.cut[0], end];
+      draw = null;
+      view.requestRender();
+      if (screenDist(cut[0], cut[1]) > 4) runSplit(cut);
+      return;
+    }
+    draw = { cut: [p], cur: p, pressed: true };
+    view.requestRender();
+  }
+
+  function splitLineMove({ e, world }) {
+    if (!draw?.cut) return;
+    const p = view.snapPoint(world, e);
+    draw.cur = e.shiftKey ? constrainAngle(draw.cut[0], p) : p;
+    view.requestRender();
+  }
+
+  function splitLineUp() {
+    if (!draw?.pressed) return;
+    draw.pressed = false;
+    if (screenDist(draw.cut[0], draw.cur) > 4) { // dragged: done
+      const cut = [draw.cut[0], draw.cur];
+      draw = null;
+      view.requestRender();
+      runSplit(cut);
+    }
+  }
+
+  function splitFreeUp({ world }) {
+    if (!draw?.stroke) return;
+    const stroke = draw.stroke;
+    draw = null;
+    view.requestRender();
+    if (world && screenDist(world, stroke.at(-1)) > 0.5) stroke.push([...world]);
+    let length = 0;
+    for (let k = 1; k < stroke.length; k++) length += screenDist(stroke[k], stroke[k - 1]);
+    if (length < 6) return;
+    runSplit(stroke);
+  }
+
   // ---------- pen tool ----------
   // Click = corner point, drag = curve (pulls out smooth handles), click the first point or
   // double-click to close, Enter = open line, Backspace = remove the last point.
@@ -527,6 +585,8 @@ export function createTools(view) {
     else if (t === 'line') lineDown(ev);
     else if (t === 'pencil') pencilDown(ev);
     else if (t === 'pen') penDown(ev);
+    else if (t === 'split') splitLineDown(ev);
+    else if (t === 'splitFree') pencilDown(ev);
     else if (t === 'text') textDown(ev);
   }
 
@@ -547,6 +607,8 @@ export function createTools(view) {
     else if (t === 'line') lineMove(ev);
     else if (t === 'pencil') pencilMove(ev);
     else if (t === 'pen') penMove(ev);
+    else if (t === 'split') splitLineMove(ev);
+    else if (t === 'splitFree') pencilMove(ev);
   }
 
   function up(ev) {
@@ -557,6 +619,8 @@ export function createTools(view) {
     else if (t === 'line') lineUp(ev);
     else if (t === 'pencil') pencilUp(ev);
     else if (t === 'pen') penUp(ev);
+    else if (t === 'split') splitLineUp(ev);
+    else if (t === 'splitFree') splitFreeUp(ev);
   }
 
   function dblclick(ev) {
@@ -699,6 +763,20 @@ export function createTools(view) {
       });
     }
     if (t === 'pencil' && draw?.stroke) strokeWorld(ctx, draw.stroke, false);
+    if ((t === 'split' && draw?.cut) || (t === 'splitFree' && draw?.stroke)) {
+      ctx.strokeStyle = CUT_COLOR;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      strokeWorld(ctx, t === 'split' ? [draw.cut[0], draw.cur] : draw.stroke, false);
+      ctx.setLineDash([]);
+      if (t === 'split') {
+        const [x, y] = view.toScreen(draw.cut[0]);
+        ctx.fillStyle = CUT_COLOR;
+        ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.strokeStyle = ACCENT;
+      ctx.lineWidth = 1.5;
+    }
     if (t === 'pen' && draw?.nodes.length) {
       const preview = draw.dragging || !cursorWorld ? draw.nodes : [...draw.nodes, { p: cursorWorld, i: null, o: null }];
       strokeWorld(ctx, flattenNodes(preview, false), false);
