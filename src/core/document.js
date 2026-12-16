@@ -24,6 +24,12 @@ export const TYPE_LABELS = {
   combined: 'Combined',
   weld: 'Weld',
   offset: 'Offset',
+  box: 'Box',
+  cylinder: 'Cylinder',
+  cone: 'Cone',
+  pyramid: 'Pyramid',
+  sphere: 'Sphere',
+  dome: 'Dome',
 };
 
 // Default thicknesses: a shape on the plate is a base layer, a shape on another shape is a color layer.

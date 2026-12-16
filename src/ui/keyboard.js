@@ -1,5 +1,5 @@
 // Global keyboard shortcuts. Every shortcut here is also named in a tooltip or the properties panel.
-import { appState, setState } from '../core/appState.js';
+import { appState, setState, is2dMode } from '../core/appState.js';
 import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
   undo, redo, groupSelected, ungroupSelected,
@@ -25,7 +25,7 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
 
-    if (appState.mode !== 'design2d') return;
+    if (!is2dMode()) return;
     if (view2d.tools.key(e)) { e.preventDefault(); return; }
 
     if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }

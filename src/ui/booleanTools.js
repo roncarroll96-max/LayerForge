@@ -2,7 +2,7 @@
 // A plain click runs the button's active operation (the Assistant at first). The arrow in the
 // lower right corner, a click-and-hold or a right-click opens the menu; choosing an operation
 // runs it and makes it the button's active operation.
-import { appState, setState, subscribe } from '../core/appState.js';
+import { appState, setState, subscribe, is2dMode } from '../core/appState.js';
 import { colorHex } from '../core/colors.js';
 import { shapePieces } from '../core/shapeOps.js';
 import {
@@ -58,7 +58,7 @@ export function runBoolean(op) {
 let assistant = null; // the open Assistant's controller
 
 export function openBooleanAssistant() {
-  if (appState.mode !== 'design2d') return;
+  if (!is2dMode()) return;
   const reason = booleanReason('assistant');
   if (reason) { setStatus(reason, true); return; }
   if (!assistant) assistant = createAssistant();
@@ -115,7 +115,7 @@ export function initBooleanTools(strip, viewEl) {
   }
   subscribe((s, patch) => {
     if ('selection' in patch || 'docVersion' in patch || 'booleanOp' in patch) refresh();
-    if ('mode' in patch && s.mode !== 'design2d') { closeMenu(); assistant?.close(); }
+    if ('mode' in patch && !is2dMode(s.mode)) { closeMenu(); assistant?.close(); }
   });
   refresh();
 }

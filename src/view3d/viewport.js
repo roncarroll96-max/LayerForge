@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('view3d');
+// The worker's color id for cutters (see cadWorker.js: CUT_ID).
+const CUT_ID = '__cut';
 
 export function createViewport(container, plate) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -77,10 +79,15 @@ export function createViewport(container, plate) {
       g.setAttribute('position', new THREE.BufferAttribute(p.vertices, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(p.normals, 3));
       g.setIndex(new THREE.BufferAttribute(p.triangles, 1));
-      const color = colorLookup(p.colorId) || '#cccccc';
+      // Cutters print nothing: they show as see-through red ghosts of what they take away.
+      const ghost = p.colorId === CUT_ID;
+      const color = ghost ? '#ef5b5b' : colorLookup(p.colorId) || '#cccccc';
       const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05 });
-      applyXray(mat);
+      if (ghost) Object.assign(mat, { transparent: true, opacity: 0.22, depthWrite: false });
+      else applyXray(mat);
       const mesh = new THREE.Mesh(g, mat);
+      mesh.userData.ghost = ghost;
+      if (ghost) mesh.renderOrder = 5;
       mesh.userData.layerId = p.layerId ?? null;
       mesh.position.z = lifts.get(mesh.userData.layerId) || 0;
       partsGroup.add(mesh);
@@ -98,7 +105,7 @@ export function createViewport(container, plate) {
   }
   function setXray(on) {
     xray = on;
-    for (const child of partsGroup.children) applyXray(child.material);
+    for (const child of partsGroup.children) if (!child.userData.ghost) applyXray(child.material);
     requestRender();
   }
 

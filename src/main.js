@@ -16,6 +16,7 @@ import { initPanelTabs } from './ui/panelTabs.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
 import { initRecovery } from './io/recovery.js';
+import { initRevolvePanel } from './ui/revolvePanel.js';
 import { openTemplatePicker } from './ui/templatePicker.js';
 import { startTour, maybeStartTour } from './ui/tour.js';
 import { shapesBBox } from './core/geometry.js';
@@ -41,6 +42,7 @@ const appEl = document.getElementById('app');
 initPanelResize(appEl, { panel: document.querySelector('.panel-right'), side: 'right', key: 'layerforge.sideWidth', label: 'Properties and Layers', standard: 300 });
 initPanelTabs(document.querySelector('.panel-right'));
 initPaletteBar();
+initRevolvePanel(document.getElementById('revolvePanel'));
 const importer = initImport({ setStatus });
 const confirmUnsaved = () => !appState.doc.dirty || confirm('Your project has unsaved changes. Discard them?');
 const openTemplates = (confirmDiscard = confirmUnsaved) => openTemplatePicker({

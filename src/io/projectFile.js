@@ -112,6 +112,16 @@ export function parseProject(text, fileName = 'Untitled') {
           where: ['bottom', 'both'].includes(s.edge.where) ? s.edge.where : 'top',
         },
       } : {}),
+      ...(s.form && ['taper', 'sphere', 'dome'].includes(s.form.kind) ? {
+        form: { kind: s.form.kind, ...(s.form.kind === 'taper' ? { top: Math.min(10, Math.max(0, num(s.form.top, 0))) } : {}) },
+      } : {}),
+      ...(s.cut ? { cut: true } : {}),
+      ...(s.revolve ? {
+        revolve: { axis: ['center', 'right'].includes(s.revolve.axis) ? s.revolve.axis : 'left', angle: Math.min(360, Math.max(1, num(s.revolve.angle, 360))) },
+      } : {}),
+      ...(s.sweep && Number.isFinite(s.sweep.width) && s.sweep.width > 0 ? {
+        sweep: { profile: ['half', 'square', 'v'].includes(s.sweep.profile) ? s.sweep.profile : 'round', width: s.sweep.width },
+      } : {}),
     });
   }
   // Drop links to shapes that didn't load.

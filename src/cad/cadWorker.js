@@ -3,13 +3,13 @@
 import opencascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
-  setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle,
+  setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle, makeSphere,
 } from 'replicad';
 import {
   localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
-  edgeOf, edgeSize, edgeInset,
+  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter,
 } from '../core/geometry.js';
-import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces } from '../core/shapeOps.js';
+import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
@@ -97,6 +97,16 @@ function crossesItself(pts) {
 }
 
 function footprint(s) {
+  // A revolved or swept shape stands on its own footprint, given with it (see modelBuilder).
+  if (s.revolveData) {
+    const { center: [cx, cy], rmax } = s.revolveData;
+    return { minX: cx - rmax, minY: cy - rmax, maxX: cx + rmax, maxY: cy + rmax };
+  }
+  if (s.sweepData) {
+    const b = bboxOfPoints(s.sweepData.rings.flat());
+    const pad = s.sweepData.width / 2;
+    return { minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad };
+  }
   const b = bboxOfPoints(worldOutline(s));
   const pad = lineReach(s);
   return { minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad };
@@ -242,10 +252,19 @@ function bandMeshes(items) {
   for (let k = 0; k + 1 < zs.length; k++) {
     const za = zs[k], zb = zs[k + 1];
     if (zb - za <= EPS) continue;
-    const active = items.filter((it) => it.z0 <= za + EPS && it.z1 >= zb - EPS);
-    if (!active.length) continue;
+    const all = items.filter((it) => it.z0 <= za + EPS && it.z1 >= zb - EPS);
+    if (!all.length) continue;
+    // Cutters print nothing: everything else loses their area in this band. Their own area is
+    // kept apart (CUT_ID) so the preview can show them as see-through ghosts.
+    const cutters = all.filter((it) => it.cutter);
+    const active = all.filter((it) => !it.cutter);
+    const cut = cutters.length ? mergePieces(...cutters.map((it) => it.pieces)) : [];
     const vis = new Map();
-    let above = [];
+    for (const it of cutters) {
+      const key = `${CUT_ID}|${it.s.layerId ?? ''}`;
+      vis.set(key, [...(vis.get(key) || []), ...it.pieces]);
+    }
+    let above = cut;
     for (let i = active.length - 1; i >= 0; i--) {
       const it = active[i];
       const v = above.length ? subtractPieces(it.pieces, above) : it.pieces;
@@ -264,9 +283,21 @@ function bandMeshes(items) {
     }
   }
   const out = [];
+  // One mesh per color and layer: a stepped shape is many slabs, and a mesh each is slow to show.
   for (const [key, slabs] of perColor) {
     const [colorId, layerId] = key.split('|');
-    for (const sl of slabs) out.push({ colorId, layerId: layerId || null, ...prismMesh(sl.pieces, sl.z0, sl.z1) });
+    const meshes = slabs.map((sl) => prismMesh(sl.pieces, sl.z0, sl.z1));
+    const positions = new Float32Array(meshes.reduce((n, m) => n + m.positions.length, 0));
+    const triangles = new Uint32Array(meshes.reduce((n, m) => n + m.triangles.length, 0));
+    let p = 0, t = 0;
+    for (const m of meshes) {
+      const base = p / 3;
+      positions.set(m.positions, p);
+      for (let i = 0; i < m.triangles.length; i++) triangles[t + i] = m.triangles[i] + base;
+      p += m.positions.length;
+      t += m.triangles.length;
+    }
+    if (triangles.length) out.push({ colorId, layerId: layerId || null, positions, triangles });
   }
   return out;
 }
@@ -373,12 +404,182 @@ function edgeSolid(solid, it) {
   return edge.kind === 'chamfer' ? solid.chamfer(size, finder) : solid.fillet(size, finder);
 }
 
+// ---------- profiled shapes: forms, revolve, sweep (see geometry.js) ----------
+// Each is built from its cross-section at each height: fine steps through the parts that change,
+// like a slicer, or an exact CAD solid where one is quick to make (round forms, simple revolves).
+const CUT_ID = '__cut';
+const MAX_STEPS = 300;
+
+const isProfiled = (s) => !!(formOf(s) || s.revolveData || s.sweepData);
+
+// Heights (local, 0..t) to cut a profiled shape at.
+function profileCuts(s, step) {
+  const t = s.thickness;
+  const sd = s.sweepData;
+  if (sd && sd.profile === 'square') return [0, t];
+  const n = Math.max(1, Math.min(MAX_STEPS, Math.ceil(t / step)));
+  const cuts = new Set();
+  for (let k = 0; k <= n; k++) cuts.add((t * k) / n);
+  // A revolve's corners get a cut of their own, so its flat faces stay exactly where they are.
+  for (const pc of s.revolveData?.pieces || []) for (const ring of [pc.outer, ...pc.holes]) for (const [, h] of ring) cuts.add(h * t);
+  return [...cuts].sort((a, b) => a - b);
+}
+
+// Polygon circle (or a slice of one, for part turns) of radius r around c.
+function circlePoints(c, r, a0 = 0, sweep = 360) {
+  const n = Math.max(24, Math.min(256, Math.ceil((2 * Math.PI * r) / 0.4)));
+  const full = sweep >= 360 - 1e-6;
+  const count = full ? n : Math.max(2, Math.ceil((n * sweep) / 360));
+  const pts = [];
+  for (let i = 0; i < (full ? count : count + 1); i++) {
+    const a = ((a0 + (sweep * i) / count) * Math.PI) / 180;
+    pts.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]);
+  }
+  if (!full) pts.push(c);
+  return pts;
+}
+
+// Where a horizontal line at height h crosses a revolve profile: radius intervals [r0, r1].
+function revolveIntervals(rd, h) {
+  const xs = [];
+  for (const pc of rd.pieces) {
+    for (const ring of [pc.outer, ...pc.holes]) {
+      for (let i = 0; i < ring.length; i++) {
+        const [x1, y1] = ring[i], [x2, y2] = ring[(i + 1) % ring.length];
+        if ((y1 <= h && y2 > h) || (y2 <= h && y1 > h)) xs.push(x1 + ((h - y1) / (y2 - y1)) * (x2 - x1));
+      }
+    }
+  }
+  xs.sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i + 1 < xs.length; i += 2) {
+    const a = xs[i], b = xs[i + 1];
+    // Folded onto one side of the axis: a stretch crossing it fills from the axis out.
+    if (a >= 0) out.push([a, b]);
+    else if (b <= 0) out.push([-b, -a]);
+    else out.push([0, Math.max(-a, b)]);
+  }
+  return out;
+}
+
+const scalePieces = (pieces, c, f) => pieces.map((pc) => {
+  const m = (ring) => ring.map(([x, y]) => [c[0] + (x - c[0]) * f, c[1] + (y - c[1]) * f]);
+  return { outer: m(pc.outer), holes: pc.holes.map(m) };
+});
+
+// Cross-section of a profiled shape at local height z: [{ colorId, pieces }] (world mm).
+function profiledSection(s, z, cache) {
+  const t = s.thickness;
+  const u = s.zFlip ? 1 - z / t : z / t;
+  const rd = s.revolveData;
+  if (rd) {
+    let rings = [];
+    for (const [r0, r1] of revolveIntervals(rd, z / t)) {
+      if (r1 - r0 < 1e-4) continue;
+      const outer = circlePoints(rd.center, r1);
+      rings = mergePieces(rings, r0 > 1e-4 ? subtractPieces([{ outer, holes: [] }], [{ outer: circlePoints(rd.center, r0), holes: [] }]) : [{ outer, holes: [] }]);
+    }
+    if (rings.length && rd.angle < 360 - 1e-6) rings = intersectPieces(rings, [{ outer: circlePoints(rd.center, rd.rmax * 1.2 + 1, rd.start, rd.angle), holes: [] }]);
+    return [{ colorId: s.colorId, pieces: rings }];
+  }
+  const sd = s.sweepData;
+  if (sd) {
+    const half = (sd.width / 2) * sweepHalf(sd.profile, sd.flip ? 1 - z / t : z / t);
+    if (half < 1e-3) return [];
+    const cap = sd.profile === 'square' ? 'butt' : 'round';
+    return [{ colorId: s.colorId, pieces: strokePieces(sd.rings, sd.open, half * 2, { join: 'round', cap }) }];
+  }
+  const f = formScale(formOf(s), u);
+  if (f < 1e-3) return [];
+  cache.parts ??= isClosed(s) && (isFilled(s) || hasLine(s)) ? shapeParts(s) : [];
+  return cache.parts.map((p) => ({ colorId: p.colorId, pieces: scalePieces(p.pieces, [s.x, s.y], f) }));
+}
+
+// A profiled shape in steps: items for the band builder (one per band and color). A shell keeps
+// only walls between its floor and ceiling, measured across at each height.
+function profiledItems(s, base, step) {
+  const shell = shellOf(s);
+  const layers = shell && shellLayers(shell, s.thickness);
+  const cuts = profileCuts(s, step);
+  const cache = {};
+  const out = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const a = cuts[i], b = cuts[i + 1];
+    if (b - a <= EPS) continue;
+    const mid = (a + b) / 2;
+    let parts = profiledSection(s, mid, cache).filter((p) => p.pieces.length);
+    if (!parts.length) continue;
+    if (layers && mid > layers.floor && mid < s.thickness - layers.ceiling) {
+      const total = mergePieces(...parts.map((p) => p.pieces));
+      const inner = growPieces(total, -shell.wall, 'sharp');
+      if (piecesArea(inner) > 0.01) parts = parts.map((p) => ({ ...p, pieces: subtractPieces(p.pieces, inner) })).filter((p) => p.pieces.length);
+    }
+    for (const p of parts) out.push({ ...base, z0: s.z + a, z1: s.z + b, colorId: p.colorId, pieces: p.pieces, parts: true, stepped: true });
+  }
+  return out;
+}
+
+// Exact CAD solids for profiled shapes, where one is quick and sure to work; null otherwise.
+function profiledExact(s) {
+  if (shellOf(s) || s.sweepData) return null;
+  const t = s.thickness, z0 = s.z;
+  const rd = s.revolveData;
+  if (rd) {
+    const n = rd.pieces.reduce((m, pc) => m + pc.outer.length + pc.holes.reduce((k, h) => k + h.length, 0), 0);
+    if (n > 120) return null;
+    // The profile in (radius, height mm), folded onto the positive side of the axis.
+    const scaled = rd.pieces.map((pc) => {
+      const m = (ring) => ring.map(([r, h]) => [r, h * t]);
+      return { outer: m(pc.outer), holes: pc.holes.map(m) };
+    });
+    const big = rd.rmax * 2 + 10;
+    const right = intersectPieces(scaled, [{ outer: [[0, -1], [big, -1], [big, t + 1], [0, t + 1]], holes: [] }]);
+    const left = intersectPieces(scaled, [{ outer: [[-big, -1], [0, -1], [0, t + 1], [-big, t + 1]], holes: [] }])
+      .map((pc) => ({ outer: pc.outer.map(([r, h]) => [-r, h]).reverse(), holes: pc.holes.map((hh) => hh.map(([r, h]) => [-r, h]).reverse()) }));
+    const profile = mergePieces(right, left);
+    if (!profile.length) return null;
+    return () => {
+      let solid = piecesDrawing(profile).sketchOnPlane('XZ').revolve([0, 0, 1], { origin: [0, 0, 0], angle: rd.angle });
+      if (rd.start) solid = solid.rotate(rd.start, [0, 0, 0], [0, 0, 1]);
+      return solid.translate([rd.center[0], rd.center[1], z0]);
+    };
+  }
+  const form = formOf(s);
+  if (!form || hasLine(s) || !isFilled(s)) return null;
+  const round = s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-6;
+  const R = s.width / 2;
+  if (round) {
+    const top = formScale(form, s.zFlip ? 0 : 1) * R, bottom = formScale(form, s.zFlip ? 1 : 0) * R;
+    if (form.kind === 'taper') {
+      return () => {
+        // Half the cone's side view, from the axis out; a point (radius 0) drops a corner.
+        const pts = [[0, 0], [bottom, 0], [top, t], [0, t]]
+          .filter((p, i, a) => i === 0 || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 1e-6)
+          .filter((p, i, a) => i < a.length - 1 || Math.hypot(p[0] - a[0][0], p[1] - a[0][1]) > 1e-6);
+        return polyDrawing(pts).sketchOnPlane('XZ').revolve([0, 0, 1], { origin: [0, 0, 0] }).translate([s.x, s.y, z0]);
+      };
+    }
+    if (form.kind === 'sphere' && Math.abs(t - s.width) < 1e-6) {
+      return () => makeSphere(R).translate([s.x, s.y, z0 + R]);
+    }
+    if (form.kind === 'dome' && Math.abs(t - R) < 1e-6) {
+      return () => {
+        const ball = makeSphere(R);
+        const cutBox = drawRectangle(4 * R, 4 * R).sketchOnPlane('XY', -2 * R).extrude(2 * R);
+        return ball.cut(cutBox).rotate(s.zFlip ? 180 : 0, [0, 0, 0], [1, 0, 0]).translate([s.x, s.y, z0 + (s.zFlip ? R : 0)]);
+      };
+    }
+  }
+  return null;
+}
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
   const problems = [];
   const items = [];
   const meshItems = [];
+  const step = EDGE_STEP[quality] || EDGE_STEP.preview;
 
   for (const s of shapes) {
     if (!(s.thickness > 0)) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: thickness must be more than 0' }); continue; }
@@ -390,6 +591,25 @@ function buildModel(shapes, quality) {
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
+    if (isProfiled(s)) {
+      try {
+        const steps = () => profiledItems(s, base, step).map((it) => ({ ...it, profiled: true }));
+        const exactSolid = isCutter(s) ? null : profiledExact(s);
+        if (exactSolid) {
+          const rd = s.revolveData;
+          // Seen from above (for overlap tests): its widest circle, or its outline.
+          const pieces = rd ? [{ outer: circlePoints(rd.center, rd.rmax), holes: [] }] : undefined;
+          items.push({ ...base, colorId: s.colorId, exact: exactSolid, stepsAlt: steps, profiled: true, ...(pieces ? { pieces } : {}) });
+        } else {
+          const list = steps();
+          if (!list.length) throw new Error('it has no area at any height');
+          items.push(...list);
+        }
+      } catch (err) {
+        problems.push({ id: s.id, name: s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+      }
+      continue;
+    }
     const shell = shellOf(s);
     const layers = shell && shellLayers(shell, s.thickness);
     if (layers) {
@@ -413,7 +633,6 @@ function buildModel(shapes, quality) {
   }
 
   // Edged shapes: one plain item tries the exact fillet/chamfer (below); others go in steps now.
-  const step = EDGE_STEP[quality] || EDGE_STEP.preview;
   const stepsFor = (it) => {
     try {
       return edgeItems(it.s, [{ ...it, edge: undefined }], it.edge, step);
@@ -427,11 +646,11 @@ function buildModel(shapes, quality) {
     const list = [];
     for (const it of items) {
       const edge = edgeOf(it.s);
-      if (!edge) { list.push(it); continue; }
+      if (!edge || it.profiled) { list.push(it); continue; }
       if (done.has(it.s)) continue;
       done.add(it.s);
       const own = items.filter((o) => o.s === it.s);
-      if (own.length === 1 && !it.parts && exactEdgeOk(it.s)) { list.push({ ...it, edge }); continue; }
+      if (own.length === 1 && !it.parts && exactEdgeOk(it.s) && !isCutter(it.s)) { list.push({ ...it, edge }); continue; }
       try {
         list.push(...edgeItems(it.s, own, edge, step));
       } catch (err) {
@@ -441,6 +660,9 @@ function buildModel(shapes, quality) {
     }
     items.splice(0, items.length, ...list);
   }
+
+  // Cutters are always cut in bands: they take their area out of whatever they overlap.
+  for (const it of items) if (isCutter(it.s)) { it.cutter = true; it.stepped = true; }
 
   // Which shapes overlap another shape (in 2D and in height)?
   const overlaps = (a, b) => Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > EPS && boxesOverlap(a.box, b.box);
@@ -455,6 +677,17 @@ function buildModel(shapes, quality) {
   const late = []; // edged items the CAD engine couldn't round: built in steps with the bands
   for (const it of items) {
     if (it.overlap || it.stepped) continue;
+    if (it.exact) {
+      try {
+        const solid = it.exact();
+        outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
+        exact++;
+      } catch (err) {
+        log(`exact solid failed for ${it.s.name}, using steps:`, err?.message || err);
+        late.push(...it.stepsAlt());
+      }
+      continue;
+    }
     try {
       const drawing = it.parts ? piecesDrawing(it.pieces) : shapeDrawing(it.s);
       let solid = drawing.sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
@@ -476,7 +709,8 @@ function buildModel(shapes, quality) {
   const tExact = performance.now();
 
   const banded = [];
-  for (const it of [...items.map((x) => (x.overlap && x.edge ? stepsFor(x) : [x])).flat(), ...late]) {
+  const expand = (x) => (!x.overlap ? [x] : x.exact ? x.stepsAlt() : x.edge ? stepsFor(x) : [x]);
+  for (const it of [...items.map(expand).flat(), ...late]) {
     if (!it.overlap && !it.stepped) continue;
     try {
       const pieces = itemPieces(it);
@@ -500,6 +734,7 @@ function buildModel(shapes, quality) {
   const parts = [];
   let triangles = 0;
   for (const o of outputs) {
+    if (o.colorId === CUT_ID && quality === 'export') continue; // cutters print nothing
     triangles += o.mesh.triangles.length / 3;
     if (quality === 'export') {
       const part = parts.find((p) => p.colorId === o.colorId);
@@ -509,7 +744,7 @@ function buildModel(shapes, quality) {
       parts.push({ colorId: o.colorId, layerId: o.layerId, ...(o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles)) });
     }
   }
-  const colors = new Set(parts.map((p) => p.colorId)).size;
+  const colors = new Set(parts.map((p) => p.colorId).filter((c) => c !== CUT_ID)).size;
   const buildMs = Math.round(performance.now() - t0);
   const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
   return { parts, problems, stats: { shapes: new Set([...items, ...meshItems].map((it) => it.s.id)).size, colors, triangles, buildMs, timing } };

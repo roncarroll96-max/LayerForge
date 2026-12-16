@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
-import { appState, subscribe } from '../core/appState.js';
-import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId } from '../core/geometry.js';
+import { appState, subscribe, is2dMode } from '../core/appState.js';
+import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
@@ -140,7 +140,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space' && appState.mode === 'design2d' && !isTyping(e)) {
+    if (e.code === 'Space' && is2dMode() && !isTyping(e)) {
       if (!spaceHeld) { spaceHeld = true; view.setCursor('grab'); }
       e.preventDefault();
     }
@@ -153,7 +153,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     if ('docVersion' in patch || 'selection' in patch || 'colorsVersion' in patch || 'tool' in patch
       || 'alignTo' in patch || 'keyId' in patch || 'booleanPreview' in patch || 'soloLayerId' in patch || 'dimOtherLayers' in patch) requestRender();
     if ('plate' in patch) fitPlate();
-    if ('mode' in patch && state.mode === 'design2d') requestRender();
+    if ('mode' in patch && is2dMode(state.mode)) requestRender();
   });
 
   // ---------- drawing ----------
@@ -276,15 +276,74 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.restore();
   }
 
+  // Cutters print nothing: a red dashed outline over a light hatch.
+  function drawCutter(shape) {
+    traceArea(shape);
+    ctx.save();
+    ctx.clip('evenodd');
+    ctx.strokeStyle = 'rgba(239, 91, 91, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let k = -size.h; k < size.w; k += 8) { ctx.moveTo(k, size.h); ctx.lineTo(k + size.h, 0); }
+    ctx.stroke();
+    ctx.restore();
+    traceArea(shape);
+    ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = '#ef5b5b';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // A swept shape seen from above: the bar's band along its outline, the path dashed inside it.
+  function drawSweep(shape, hex) {
+    const sd = sweepData(shape);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = sd.profile === 'square' ? 'butt' : 'round';
+    ctx.strokeStyle = hex;
+    ctx.lineWidth = Math.max(1, sd.width * cam.scale);
+    tracePath(shape);
+    ctx.stroke();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // A revolved shape is drawn as its profile; its axis shows as a dashed line with a turn mark.
+  function drawRevolveAxis(shape) {
+    const rv = revolveOf(shape);
+    const w = shape.width, h = shape.height;
+    const ax = rv.axis === 'left' ? -w / 2 : rv.axis === 'right' ? w / 2 : 0;
+    const [x0, y0] = view.toScreen(toWorld(shape, [ax, -h / 2 - 4]));
+    const [x1, y1] = view.toScreen(toWorld(shape, [ax, h / 2 + 4]));
+    ctx.setLineDash([7, 4]);
+    ctx.strokeStyle = '#2ec4b6';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#2ec4b6';
+    ctx.font = '600 12px Segoe UI, sans-serif';
+    ctx.fillText(`↻ ${rv.angle && rv.angle < 360 ? `${rv.angle}°` : ''}`, x1 + 4, y1 + 4);
+  }
+
   function drawShapes() {
     const sel = new Set(appState.selection);
     const preview = appState.booleanPreview; // Boolean Assistant: the shapes it would replace fade
     const replaced = new Set(preview?.ids || []);
     const dim = appState.dimOtherLayers ? appState.doc.activeLayerId : null; // fade other layers
+    const revolved = [];
     for (const shape of appState.doc.shapes) {
       if (!isShown(shape)) continue;
       ctx.globalAlpha = replaced.has(shape.id) ? 0.22 : dim && shape.layerId !== dim ? 0.25 : 1;
       const hex = colorHex(shape.colorId);
+      if (isCutter(shape)) { drawCutter(shape); continue; }
+      if (sweepOf(shape)) { drawSweep(shape, hex); continue; }
+      if (revolveOf(shape)) revolved.push(shape);
       if (isClosed(shape) && (!isFilled(shape) || hasLine(shape))) { drawStyled(shape, hex); continue; }
       if (hasPieces(shape)) {
         // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
@@ -319,6 +378,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
       }
     }
     ctx.globalAlpha = 1;
+    for (const shape of revolved) drawRevolveAxis(shape);
     if (preview) drawBooleanPreview(preview);
     // Selected outlines on top so they stay visible under overlapping shapes.
     ctx.setLineDash([5, 4]);

@@ -4,7 +4,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
 import { isShown, isExported, layerShown } from '../core/layers.js';
 import { shapePieces, outlinePieces } from '../core/shapeOps.js';
-import { regionFromWorldPieces, isClosed } from '../core/geometry.js';
+import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createLogger } from '../core/log.js';
@@ -18,7 +18,14 @@ export function modelShapes({ forExport = false } = {}) {
   const heights = resolveHeights();
   const shapes = appState.doc.shapes
     .filter((s) => (forExport ? isExported(s) : isShown(s)))
-    .map((s) => ({ ...structuredClone(s), z: heights.get(s.id) ?? 0 }));
+    .map((s) => {
+      const c = { ...structuredClone(s), z: heights.get(s.id) ?? 0 };
+      // Revolve and sweep are worked out here, from the shape as designed (face-down flips them).
+      const rd = revolveData(c), sd = sweepData(c);
+      if (rd) c.revolveData = rd;
+      if (sd) c.sweepData = sd;
+      return c;
+    });
   if (!appState.doc.faceDown) return shapes;
   const total = Math.max(0, ...shapes.map((s) => s.z + s.thickness));
   return shapes.map((s) => faceDown(s, total));
@@ -29,6 +36,24 @@ function faceDown(s, total) {
   // Turned over, a shell open at the top is open at the bottom.
   if (s.shell) s = { ...s, shell: { ...s.shell, open: { top: 'bottom', bottom: 'top' }[s.shell.open] || s.shell.open } };
   if (s.edge) s = { ...s, edge: { ...s.edge, where: { top: 'bottom', bottom: 'top' }[s.edge.where] || s.edge.where } };
+  // Turned over, profiles run top to bottom, and the design is mirrored left to right.
+  if (formOf(s)) s = { ...s, zFlip: true };
+  if (s.revolveData) {
+    const rd = s.revolveData;
+    s = {
+      ...s,
+      revolveData: {
+        ...rd,
+        center: [-rd.center[0], rd.center[1]],
+        start: 180 - rd.start - rd.angle,
+        pieces: rd.pieces.map((pc) => ({ outer: pc.outer.map(([r, h]) => [r, 1 - h]), holes: pc.holes.map((hh) => hh.map(([r, h]) => [r, 1 - h])) })),
+      },
+    };
+  }
+  if (s.sweepData) {
+    const sd = s.sweepData;
+    s = { ...s, sweepData: { ...sd, flip: true, rings: sd.rings.map((r) => r.map(([x, y]) => [-x, y]).reverse()) } };
+  }
   if (s.type === 'rect' || s.type === 'ellipse') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0) };
   if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
   const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();

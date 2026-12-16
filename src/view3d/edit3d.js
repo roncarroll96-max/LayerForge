@@ -9,10 +9,13 @@ import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes,
+  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes, addShape,
 } from '../core/document.js';
 import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
-import { hitTest, worldRings, shapesBBox, canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped } from '../core/geometry.js';
+import {
+  canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped,
+  canForm, formOf, canCut, isCutter, revolveOf, sweepOf, solidRings, solidBBox, solidHit,
+} from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
@@ -77,7 +80,7 @@ export function initEdit3d(viewport, sidePanel) {
       if (!isShown(s) || isLocked(s)) continue;
       const out = z < s.z ? s.z - z : z > s.z + s.thickness ? z - s.z - s.thickness : 0;
       if (out > tol + 0.05) continue;
-      if (!hitTest(s, [x, y], tol)) continue;
+      if (!solidHit(s, [x, y], tol)) continue;
       const score = out * 1000 - i * 1e-6; // inside its height band first, then higher in the stack
       if (score < bestScore) { best = s; bestScore = score; }
     }
@@ -87,7 +90,7 @@ export function initEdit3d(viewport, sidePanel) {
   // ---------- outline and handles ----------
   function selectionInfo(shapes = selectedShapes()) {
     if (!shapes.length) return null;
-    const b = shapesBBox(shapes);
+    const b = solidBBox(shapes);
     if (!b) return null;
     const zMin = Math.min(...shapes.map((s) => s.z));
     const zMax = Math.max(...shapes.map((s) => s.z + s.thickness));
@@ -132,10 +135,10 @@ export function initEdit3d(viewport, sidePanel) {
       proxy.worldToLocal(v);
       pts.push(v.x, v.y, v.z);
     };
-    const ringCount = shapes.reduce((n, s) => n + worldRings(s).reduce((m, r) => m + r.length, 0), 0);
+    const ringCount = shapes.reduce((n, s) => n + solidRings(s).reduce((m, r) => m + r.length, 0), 0);
     if (ringCount < 20000) {
       for (const s of shapes) {
-        for (const ring of worldRings(s)) {
+        for (const ring of solidRings(s)) {
           for (const z of [s.z, s.z + s.thickness]) {
             for (let i = 0; i < ring.length; i++) {
               const a = ring[i], c = ring[(i + 1) % ring.length];
@@ -379,12 +382,12 @@ export function initEdit3d(viewport, sidePanel) {
   function highestUnder(shapes) {
     const ids = new Set(shapes.map((s) => s.id));
     const foot = shapes.flatMap((s) => shapePieces(s));
-    const fb = shapesBBox(shapes);
+    const fb = solidBBox(shapes);
     if (!foot.length || !fb) return null;
     let best = null;
     for (const o of appState.doc.shapes) {
       if (ids.has(o.id) || !isShown(o)) continue;
-      const ob = shapesBBox([o]);
+      const ob = solidBBox([o]);
       if (!ob || ob.minX > fb.maxX || ob.maxX < fb.minX || ob.minY > fb.maxY || ob.maxY < fb.minY) continue;
       if (best && o.z + o.thickness <= best.z + best.thickness) continue;
       if (piecesArea(intersectPieces(foot, shapePieces(o))) > 0.01) best = o;
@@ -479,8 +482,119 @@ export function initEdit3d(viewport, sidePanel) {
     center.title = 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)';
     center.addEventListener('click', () => setStatus(centerOnPlate()));
     sidePanel.append(label, rest, center);
+    renderForm(shapes);
     renderShell(shapes);
     renderEdges(shapes);
+    renderCutter(shapes);
+  }
+
+  // Small helpers for the sections below.
+  const sectionHead = (text) => sidePanel.appendChild(Object.assign(document.createElement('div'), { className: 'sel3d-section', textContent: text }));
+  const note = (text, warn = false) => sidePanel.appendChild(Object.assign(document.createElement('p'), { className: `hint small${warn ? ' warn-text' : ''}`, textContent: text }));
+  const who = (shapes) => (shapes.length === 1 ? shapes[0].name : `${shapes.length} shapes`);
+  function pickRow(name, title, labels, value, onSet) {
+    const label = document.createElement('label');
+    label.className = 'field';
+    label.title = title;
+    const sel = document.createElement('select');
+    sel.className = 'palette-select';
+    for (const [v, t] of Object.entries(labels)) sel.add(new Option(t, v));
+    sel.value = value;
+    sel.addEventListener('change', () => onSet(sel.value));
+    sel.addEventListener('keydown', (e) => e.stopPropagation());
+    label.append(Object.assign(document.createElement('span'), { textContent: name }), sel);
+    return label;
+  }
+  function numRow(name, title, value, unit, onSet, { step = '1', min = '0' } = {}) {
+    const label = document.createElement('label');
+    label.className = 'field';
+    label.title = title;
+    const input = Object.assign(document.createElement('input'), { type: 'number', step, min });
+    input.value = value === '' ? '' : fmt(value);
+    if (value === '') input.placeholder = 'mixed';
+    input.addEventListener('change', () => { if (input.value !== '') onSet(Number(input.value)); });
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    label.append(Object.assign(document.createElement('span'), { textContent: name }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: unit }));
+    return label;
+  }
+
+  // ---------- form: cone, pyramid, sphere, dome ----------
+  // How the outline changes as it rises (see geometry.js: shape.form). Applies at once.
+  const FORM_LABELS = { none: 'Straight (flat top)', taper: 'Taper (cone, pyramid)', sphere: 'Sphere (round both ways)', dome: 'Dome (round top)' };
+  function renderForm(shapes) {
+    sectionHead('Form');
+    if (shapes.some((s) => revolveOf(s) || sweepOf(s))) return note('Revolved and swept shapes take their form from their profile (Revolve / Sweep tab).');
+    if (!shapes.every(canForm)) return note(shapes.some((s) => s.type === 'mesh') ? 'Imported models keep their own form.' : 'Open lines can\'t take a form: close them first.');
+    const ids = shapes.map((s) => s.id);
+    const kinds = [...new Set(shapes.map((s) => formOf(s)?.kind || 'none'))];
+    const kind = kinds.length === 1 ? kinds[0] : '';
+    const labels = kind ? FORM_LABELS : { '': 'Mixed', ...FORM_LABELS };
+    sidePanel.appendChild(pickRow('Form', 'How the outline changes as it rises: a taper shrinks (or grows) it evenly to the top', labels, kind, (v) => {
+      if (!v) return;
+      updateShapes(ids, (s) => {
+        if (v === 'none') delete s.form;
+        else s.form = { kind: v, top: v === 'taper' ? (s.form?.kind === 'taper' ? s.form.top : 0) : undefined };
+        if (v !== 'none') delete s.edge;
+      });
+      setStatus(v === 'none' ? `${who(shapes)}: straight sides again` : `${who(shapes)}: ${FORM_LABELS[v].split(' (')[0].toLowerCase()} (Ctrl+Z to undo)`);
+    }));
+    if (kind === 'taper') {
+      const tops = shapes.map((s) => Math.round((s.form.top ?? 0) * 100));
+      sidePanel.appendChild(numRow('Top', 'Size at the top, as a share of the bottom: 0 % is a point, 100 % straight, more than 100 % widens upward', tops.every((v) => v === tops[0]) ? tops[0] : '', '%',
+        (v) => { if (v >= 0 && v <= 1000) updateShapes(ids, (s) => { s.form = { ...s.form, top: v / 100 }; }); else setStatus('The top size must be 0 to 1000 %', true); },
+        { step: '5', min: '0' }));
+    }
+    if (kind === 'sphere' && shapes.some((s) => Math.abs(s.thickness - Math.min(s.width, s.height)) > 0.01)) {
+      const fix = document.createElement('button');
+      fix.type = 'button';
+      fix.className = 'action-btn';
+      fix.textContent = 'Make it round';
+      fix.title = 'Set the thickness to the width, so it is a ball rather than a squashed one';
+      fix.addEventListener('click', () => {
+        for (const s of shapes) setOwnThickness([s.id], Math.min(s.width, s.height));
+      });
+      note('It is squashed: its thickness differs from its width.');
+      sidePanel.appendChild(fix);
+    }
+  }
+
+  // ---------- cutter ----------
+  // A cutter prints nothing and takes its volume out of whatever it overlaps (geometry.js: shape.cut).
+  function renderCutter(shapes) {
+    sectionHead('Cutter');
+    if (!shapes.every(canCut)) return note(shapes.some((s) => s.type === 'mesh') ? 'Imported models can\'t be cutters.' : 'Open lines can\'t be cutters: close them first.');
+    const ids = shapes.map((s) => s.id);
+    const cutters = shapes.filter(isCutter);
+    const all = cutters.length === shapes.length;
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: all });
+    box.indeterminate = !!cutters.length && !all;
+    box.addEventListener('change', () => {
+      updateShapes(ids, (s) => { if (box.checked) s.cut = true; else delete s.cut; });
+      setStatus(box.checked ? `${who(shapes)}: now a cutter, it removes what it overlaps (Ctrl+Z to undo)` : `${who(shapes)}: prints again`);
+    });
+    const label = document.createElement('label');
+    label.className = 'mini-check';
+    label.title = 'A cutter prints nothing: it removes its own volume from every object it overlaps, whatever the color';
+    label.append(box, document.createTextNode(' Cut it out of what it overlaps'));
+    sidePanel.appendChild(label);
+    if (!cutters.length) return;
+    const lo = Math.min(...cutters.map((s) => s.z)), hi = Math.max(...cutters.map((s) => s.z + s.thickness));
+    note(`Cuts from ${fmt(lo)} to ${fmt(hi)} mm. Use Lift and Thickness to set how deep; a cone (Form: Taper) makes a countersink.`);
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.className = 'action-btn';
+    down.textContent = 'Cut down to the plate';
+    down.title = 'Keep its top where it is and reach down to the build plate, so it cuts through everything below';
+    down.disabled = lo <= 1e-6;
+    down.addEventListener('click', () => {
+      updateShapes(cutters.map((s) => s.id), (s) => {
+        const top = s.z + s.thickness;
+        s.lift = (s.lift || 0) - s.z;
+        s.ownThickness = top;
+      });
+      setStatus(`${who(cutters)}: cuts down to the plate`);
+    });
+    sidePanel.appendChild(down);
   }
 
   // ---------- edges: fillet / chamfer ----------
@@ -495,6 +609,12 @@ export function initEdit3d(viewport, sidePanel) {
     head.className = 'sel3d-section';
     head.textContent = 'Edges';
     sidePanel.appendChild(head);
+    if (shapes.some((s) => formOf(s) || revolveOf(s) || sweepOf(s))) {
+      sidePanel.appendChild(Object.assign(document.createElement('p'), {
+        className: 'hint small', textContent: 'Cones, spheres, revolved and swept shapes have no straight edges to round.',
+      }));
+      return;
+    }
     if (!shapes.every(canEdge)) {
       sidePanel.appendChild(Object.assign(document.createElement('p'), {
         className: 'hint small',
@@ -676,6 +796,27 @@ export function initEdit3d(viewport, sidePanel) {
     setState({ tool3d: name });
   }
   for (const b of document.querySelectorAll('[data-tool3d]')) b.addEventListener('click', () => setTool(b.dataset.tool3d));
+
+  // ---------- Add: 3D shapes ----------
+  // Each is an ordinary flat shape with its own thickness and a form (see geometry.js), placed in
+  // the middle of the plate on the active layer, so it can be edited like any other.
+  const PRIMITIVES = {
+    box: { type: 'rect', params: { cornerRadius: 0 }, thickness: 20 },
+    cylinder: { type: 'ellipse', params: {}, thickness: 20 },
+    cone: { type: 'ellipse', params: {}, thickness: 20, form: { kind: 'taper', top: 0 } },
+    pyramid: { type: 'rect', params: { cornerRadius: 0 }, thickness: 20, form: { kind: 'taper', top: 0 } },
+    sphere: { type: 'ellipse', params: {}, thickness: 20, form: { kind: 'sphere' } },
+    dome: { type: 'ellipse', params: {}, thickness: 10, form: { kind: 'dome' } },
+  };
+  for (const b of document.querySelectorAll('[data-add3d]')) {
+    b.addEventListener('click', () => {
+      const kind = b.dataset.add3d;
+      const { thickness, ...p } = PRIMITIVES[kind];
+      const shape = addShape({ ...structuredClone(p), x: 0, y: 0, width: 20, height: 20, ownThickness: thickness, thickness, nameKind: kind });
+      setSelection([shape.id]);
+      setStatus(`Added ${shape.name} in the middle of the plate · change its size with Scale (R) or in the panel`);
+    });
+  }
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
     dom.style.cursor = appState.tool3d === 'drop' ? 'crosshair' : '';

@@ -15,7 +15,7 @@ export function initShell() {
 
   function showMode() {
     for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.mode === appState.mode));
-    for (const v of views) v.classList.toggle('active', v.dataset.view === appState.mode);
+    for (const v of views) v.classList.toggle('active', v.dataset.view.split(' ').includes(appState.mode));
     for (const s of sections) s.hidden = !s.dataset.for.split(' ').includes(appState.mode);
   }
   subscribe((state, patch) => { if ('mode' in patch) { showMode(); log.info(`mode: ${state.mode}`); } });

@@ -44,15 +44,9 @@
     </header>
 
     <main class="workspace">
-      <section class="view" data-view="design2d" aria-label="2D design view">
+      <section class="view" data-view="design2d revolve" aria-label="2D design view">
         <canvas id="canvas2d"></canvas>
         <div class="tool-strip" id="toolStrip" role="toolbar" aria-label="Drawing tools"></div>
-      </section>
-      <section class="view" data-view="revolve" aria-label="Revolve and sweep view">
-        <div class="placeholder">
-          <h2>Revolve / Sweep</h2>
-          <p>Spin a 2D profile around an axis, or sweep it along a path. Planned for Milestone D (0.7–0.9).</p>
-        </div>
       </section>
       <section class="view" data-view="view3d" aria-label="3D view">
         <div id="viewport3d"></div>
@@ -72,6 +66,15 @@
           <button type="button" class="mini-btn" data-tool3d="rotate" title="Rotate (E): spin around the vertical; imported models can also tilt">Rotate</button>
           <button type="button" class="mini-btn" data-tool3d="scale" title="Scale (R): stretch width, depth and thickness">Scale</button>
           <button type="button" class="mini-btn" data-tool3d="drop" title="Drop on (D): click an object to rest the selection on top of it">Drop on</button>
+        </div>
+        <div class="view-bar add3d-bar" role="toolbar" aria-label="Add a 3D shape">
+          <span class="bar-label">Add</span>
+          <button type="button" class="mini-btn" data-add3d="box" title="Add a 20 mm box in the middle of the plate">Box</button>
+          <button type="button" class="mini-btn" data-add3d="cylinder" title="Add a 20 mm cylinder in the middle of the plate">Cylinder</button>
+          <button type="button" class="mini-btn" data-add3d="cone" title="Add a 20 mm cone (a circle that tapers to a point)">Cone</button>
+          <button type="button" class="mini-btn" data-add3d="pyramid" title="Add a 20 mm pyramid (a square that tapers to a point)">Pyramid</button>
+          <button type="button" class="mini-btn" data-add3d="sphere" title="Add a 20 mm ball">Sphere</button>
+          <button type="button" class="mini-btn" data-add3d="dome" title="Add a 20 mm dome (half a ball)">Dome</button>
         </div>
       </section>
     </main>
@@ -98,7 +101,7 @@
         </div>
       </div>
       <div class="side-section" data-for="revolve">
-        <p class="hint panel-body">Nothing to set here yet: Revolve / Sweep is still to come. The Layers tab lists your objects.</p>
+        <div class="panel-body sel3d" id="revolvePanel"></div>
       </div>
       </div>
       <div class="tab-page" data-panel-page="layers" id="pageLayers" role="tabpanel" aria-labelledby="tabLayers" hidden>

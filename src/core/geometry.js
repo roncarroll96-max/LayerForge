@@ -42,6 +42,8 @@ export function copyStyle(from, to) {
   if (hasLine(from)) to.stroke = { ...from.stroke }; else delete to.stroke;
   if (shellOf(from)) to.shell = { ...from.shell }; else delete to.shell;
   if (edgeOf(from)) to.edge = { ...from.edge }; else delete to.edge;
+  if (formOf(from)) to.form = { ...from.form }; else delete to.form;
+  if (isCutter(from)) to.cut = true; else delete to.cut;
   return to;
 }
 
@@ -85,6 +87,121 @@ export function edgeInset(edge, t, z) {
     return r - Math.sqrt(Math.max(0, r * r - k * k));
   };
   return Math.max(edge.where === 'bottom' ? 0 : at(t - z), edge.where === 'top' ? 0 : at(z));
+}
+
+// ---------- 3D forms: cones, pyramids, spheres, domes ----------
+// shape.form = { kind: 'taper', top } shrinks the outline evenly towards its centre as it rises,
+// to `top` times its size at the top: 0 makes a cone or pyramid with a point, more than 1 a
+// funnel that widens upward (a countersink, as a cutter). kind 'sphere'
+// rounds it both ways (a ball, from a circle as tall as it is wide); 'dome' only at the top.
+export const FORM_KINDS = ['taper', 'sphere', 'dome'];
+export const canForm = (s) => isClosed(s) && s.type !== 'mesh';
+export const formOf = (s) => (canForm(s) && FORM_KINDS.includes(s.form?.kind) ? s.form : null);
+
+// How big the outline is at height u (0 = bottom, 1 = top), as a share of its full size.
+export function formScale(form, u) {
+  u = Math.min(1, Math.max(0, u));
+  if (form.kind === 'taper') {
+    const top = Math.min(10, Math.max(0, Number.isFinite(form.top) ? form.top : 0));
+    return 1 + (top - 1) * u;
+  }
+  if (form.kind === 'dome') return Math.sqrt(Math.max(0, 1 - u * u));
+  const k = 2 * u - 1;
+  return Math.sqrt(Math.max(0, 1 - k * k));
+}
+
+// ---------- cutters (negative parts) ----------
+// shape.cut = true: the shape prints nothing and removes its own volume from every shape it
+// overlaps, whatever their color (holes, pockets, recesses, countersinks with a cone).
+export const canCut = (s) => isClosed(s) && s.type !== 'mesh';
+export const isCutter = (s) => !!s.cut && canCut(s);
+
+// ---------- revolve ----------
+// shape.revolve = { axis: 'left' | 'center' | 'right', angle (degrees) }: the shape is a side
+// view (its width is the radius, its height the height) spun around a vertical axis through its
+// left edge, middle or right edge. The object stands where the axis is; its height is the
+// shape's thickness, the profile stretched to fit.
+export const REVOLVE_AXES = ['left', 'center', 'right'];
+export const canRevolve = (s) => isClosed(s) && s.type !== 'mesh';
+export const revolveOf = (s) => (canRevolve(s) && s.revolve && REVOLVE_AXES.includes(s.revolve.axis) ? s.revolve : null);
+
+// What the 3D build needs: the axis in the design (world mm), the start angle, and the profile as
+// pieces in (radius mm, height 0..1). Parts on both sides of the axis are folded onto one side.
+export function revolveData(s) {
+  const rv = revolveOf(s);
+  if (!rv) return null;
+  const w = s.width, h = Math.max(s.height, 1e-6);
+  const ax = rv.axis === 'left' ? -w / 2 : rv.axis === 'right' ? w / 2 : 0;
+  const pieces = localPieces(s).map((pc) => {
+    const map = (ring) => ring.map(([x, y]) => [x - ax, (y + h / 2) / h]);
+    return { outer: map(pc.outer), holes: pc.holes.map(map) };
+  });
+  const rmax = Math.max(0, ...pieces.flatMap((pc) => pc.outer.map(([r]) => Math.abs(r))));
+  const angle = Math.min(360, Math.max(1, Number(rv.angle) || 360));
+  return { center: toWorld(s, [ax, 0]), start: s.rotation || 0, angle, pieces, rmax };
+}
+
+// ---------- sweep ----------
+// shape.sweep = { profile: 'round' | 'half' | 'square' | 'v', width }: a bar of that cross-section
+// runs along the shape's outline (open lines too); its height is the shape's thickness.
+export const SWEEP_PROFILES = ['round', 'half', 'square', 'v'];
+export const canSweep = (s) => s.type !== 'mesh' && s.type !== 'text';
+export const sweepOf = (s) => (canSweep(s) && s.sweep?.width > 0 && SWEEP_PROFILES.includes(s.sweep.profile) ? s.sweep : null);
+
+// Half the bar's width at height u (0 = bottom, 1 = top), as a share of half its full width.
+export function sweepHalf(profile, u) {
+  u = Math.min(1, Math.max(0, u));
+  if (profile === 'round') { const k = 2 * u - 1; return Math.sqrt(Math.max(0, 1 - k * k)); }
+  if (profile === 'half') return Math.sqrt(Math.max(0, 1 - u * u));
+  if (profile === 'v') return 1 - u;
+  return 1;
+}
+
+// The path the bar follows (world mm): rings, and whether each is an open line.
+export function sweepData(s) {
+  const sw = sweepOf(s);
+  if (!sw) return null;
+  const closed = isClosed(s);
+  const rings = closed ? worldRings(s) : [worldOutline(s)];
+  return { rings, open: rings.map(() => !closed), width: sw.width, profile: sw.profile };
+}
+
+// ---------- where a shape stands in 3D, seen from above ----------
+// Most shapes stand on their own outline; a revolved one on a circle around its axis and a swept
+// one on a band around its path. Used to pick and outline objects in the 3D view.
+export function solidReach(s) {
+  const sw = sweepOf(s);
+  return sw ? sw.width / 2 : lineReach(s);
+}
+
+export function solidRings(s) {
+  const rd = revolveData(s);
+  if (rd) {
+    const pts = [];
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      pts.push([rd.center[0] + rd.rmax * Math.cos(a), rd.center[1] + rd.rmax * Math.sin(a)]);
+    }
+    return [pts];
+  }
+  return worldRings(s);
+}
+
+export function solidBBox(shapes) {
+  const all = [];
+  for (const s of shapes) {
+    const pad = solidReach(s);
+    for (const ring of solidRings(s)) for (const [x, y] of ring) all.push([x - pad, y - pad], [x + pad, y + pad]);
+  }
+  return all.length ? bboxOfPoints(all) : null;
+}
+
+export function solidHit(s, pt, tol) {
+  const rd = revolveData(s);
+  if (rd) return Math.hypot(pt[0] - rd.center[0], pt[1] - rd.center[1]) <= rd.rmax + tol;
+  const sd = sweepData(s);
+  if (sd) return sd.rings.some((r, i) => distanceToPolyline(pt, r, !sd.open[i]) <= sd.width / 2 + tol);
+  return hitTest(s, pt, tol);
 }
 
 // Outline in local coordinates (centred, unrotated).

@@ -19,7 +19,7 @@ export function blankDocument() {
 
 export const appState = {
   version: pkg.version,
-  mode: 'design2d',        // 'design2d' | 'revolve' | 'view3d'
+  mode: 'design2d',        // 'design2d' | 'revolve' | 'view3d' (revolve draws on the 2D canvas too)
   plate: { width: 256, depth: 256 }, // mm
   engine: { status: 'loading', loadMs: null, error: null },
 
@@ -67,3 +67,6 @@ export function subscribe(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
+
+// The 2D canvas is in use (drawing, or the Revolve / Sweep tab, which works on the same canvas).
+export const is2dMode = (mode = appState.mode) => mode === 'design2d' || mode === 'revolve';
