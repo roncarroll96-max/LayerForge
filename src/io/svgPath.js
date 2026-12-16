@@ -39,7 +39,9 @@ function readFlag(tokens, i) {
 
 // Returns rings (arrays of [x, y], already transformed). Open subpaths are returned closed too,
 // because SVG fills them as if closed; `openFlags[i]` says whether ring i was left open.
-export function parsePathData(d, { transform = IDENTITY, tolerance = 0.02 } = {}) {
+// With `segments`, a subpath of only 2 points (one straight segment) is kept as an open
+// ring too, for stroking; without it such subpaths are dropped (they enclose no area).
+export function parsePathData(d, { transform = IDENTITY, tolerance = 0.02, segments = false } = {}) {
   const tokens = tokenize(d || '');
   const rings = [];
   const openFlags = [];
@@ -53,7 +55,7 @@ export function parsePathData(d, { transform = IDENTITY, tolerance = 0.02 } = {}
 
   const emit = (x, y) => ring.push(apply(transform, [x, y]));
   const finishRing = () => {
-    if (ring && ring.length >= 3) { rings.push(ring); openFlags.push(!closedRing); }
+    if (ring && ring.length >= 2) { rings.push(ring); openFlags.push(!closedRing); }
     ring = null;
     closedRing = false;
   };
@@ -203,7 +205,9 @@ export function parsePathData(d, { transform = IDENTITY, tolerance = 0.02 } = {}
     log.warn(`path data stopped early: ${err.message}`);
   }
   finishRing();
-  const keep = rings.map(dedupe).map((r, k) => ({ r, open: openFlags[k] })).filter((x) => x.r.length >= 3);
+  const keep = rings.map(dedupe).map((r, k) => ({ r, open: openFlags[k] }))
+    .filter((x) => x.r.length >= 3 || (segments && x.r.length === 2))
+    .map((x) => (x.r.length === 2 ? { r: x.r, open: true } : x));
   return { rings: keep.map((x) => x.r), openFlags: keep.map((x) => x.open) };
 }
 

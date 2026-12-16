@@ -169,7 +169,7 @@ export function readSVG(text) {
   }
 
   function ringsOf(el, m) {
-    const opt = { transform: m, tolerance: TOLERANCE_MM };
+    const opt = { transform: m, tolerance: TOLERANCE_MM, segments: true };
     const n = (a) => parseFloat(el.getAttribute(a)) || 0;
     switch (el.localName) {
       case 'path': return parsePathData(el.getAttribute('d'), opt);
@@ -248,14 +248,8 @@ export function readSVG(text) {
     if (strokeHex) {
       const width = (parseFloat(style['stroke-width'] ?? '1') || 0) * strokeScale(mm);
       if (width > 0) {
-        // A line element is one open segment: re-read it as 2 points (parsePathData needs 3 for a ring).
-        let sr = rings, so = openFlags;
-        if (tag === 'line') {
-          const p = (a, b) => [mm[0] * a + mm[2] * b + mm[4], mm[1] * a + mm[3] * b + mm[5]];
-          const g = (k) => parseFloat(el.getAttribute(k)) || 0;
-          sr = [[p(g('x1'), g('y1')), p(g('x2'), g('y2'))]]; so = [true];
-        }
-        const pieces = strokePieces(sr, so, width, { join: style['stroke-linejoin'], cap: style['stroke-linecap'] });
+        // Single straight segments (a line, or a 2-point path or polyline) come back as open 2-point rings.
+        const pieces = strokePieces(rings, openFlags, width, { join: style['stroke-linejoin'], cap: style['stroke-linecap'] });
         // Outlines made only of closed rings can stay a live line on their shape (see
         // buildSVGShapes, one shape per element): the area they go round, plus the line settings.
         const closedOnly = tag !== 'line' && rings.length && rings.every((r, i) => !openFlags?.[i] && r.length >= 3);
