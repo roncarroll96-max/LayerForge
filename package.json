@@ -1,6 +1,6 @@
 {
   "name": "layerforge",
-  "version": "0.76.1",
+  "version": "0.76.2",
   "private": true,
   "license": "GPL-2.0-or-later",
   "description": "LayerForge: design multi-color 3D prints",
