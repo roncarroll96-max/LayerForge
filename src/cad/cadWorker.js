@@ -306,11 +306,23 @@ function shellItems(s, base, wall, { floor, ceiling }) {
 }
 
 // ---------- edges: fillet / chamfer (see geometry.js: shape.edge) ----------
-// A plain shape that overlaps nothing gets an exact CAD fillet or chamfer on its top/bottom
-// outline. Anything else (overlaps, lines, shells, or a fillet the CAD engine can't make) is
+// A plain, simple shape that overlaps nothing gets an exact CAD fillet or chamfer on its top/bottom
+// outline. Anything else (overlaps, lines, shells, detailed outlines, or a fillet the CAD engine can't make) is
 // built in fine height steps instead, the outline pulled in a little more on each one, as a
 // slicer would print it anyway.
 const EDGE_STEP = { preview: 0.2, export: 0.1 };
+
+// The CAD engine's fillet slows down sharply with the number of outline edges (about a second
+// at 200, far longer for traced art), and every edit in 3D rebuilds it. Detailed outlines
+// therefore go in steps, which take milliseconds whatever the detail.
+const EXACT_EDGE_MAX_POINTS = 64;
+function exactEdgeOk(s) {
+  if (s.type === 'rect' || s.type === 'ellipse') return true;
+  const n = hasPieces(s)
+    ? (s.params.pieces || []).reduce((sum, pc) => sum + pc.outer.length + pc.holes.reduce((m, h) => m + h.length, 0), 0)
+    : localOutline(s).length;
+  return n <= EXACT_EDGE_MAX_POINTS;
+}
 
 // Height cuts of an edged shape (local, 0 = its bottom): fine steps through the rounded or
 // bevelled parts, one band for the straight middle. Returns [{ z0, z1, inset }].
@@ -419,7 +431,7 @@ function buildModel(shapes, quality) {
       if (done.has(it.s)) continue;
       done.add(it.s);
       const own = items.filter((o) => o.s === it.s);
-      if (own.length === 1 && !it.parts) { list.push({ ...it, edge }); continue; }
+      if (own.length === 1 && !it.parts && exactEdgeOk(it.s)) { list.push({ ...it, edge }); continue; }
       try {
         list.push(...edgeItems(it.s, own, edge, step));
       } catch (err) {

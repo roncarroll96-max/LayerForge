@@ -16,6 +16,9 @@ import { initPanelTabs } from './ui/panelTabs.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
 import { initRecovery } from './io/recovery.js';
+import { openTemplatePicker } from './ui/templatePicker.js';
+import { startTour, maybeStartTour } from './ui/tour.js';
+import { shapesBBox } from './core/geometry.js';
 import { initKeyboard } from './ui/keyboard.js';
 import { initImport } from './ui/importFlow.js';
 import { export3MF } from './ui/exportFlow.js';
@@ -39,8 +42,14 @@ initPanelResize(appEl, { panel: document.querySelector('.panel-right'), side: 'r
 initPanelTabs(document.querySelector('.panel-right'));
 initPaletteBar();
 const importer = initImport({ setStatus });
-const fileCommands = initFileMenu({ setStatus, onImport: importer.open });
-initRecovery({ setStatus });
+const confirmUnsaved = () => !appState.doc.dirty || confirm('Your project has unsaved changes. Discard them?');
+const openTemplates = (confirmDiscard = confirmUnsaved) => openTemplatePicker({
+  confirmDiscard, setStatus, onLoaded: (doc) => requestAnimationFrame(() => view2d.fitBox(shapesBBox(doc.shapes))),
+});
+const tourOptions = { onTemplates: () => openTemplates() };
+const fileCommands = initFileMenu({ setStatus, onImport: importer.open, onTemplates: openTemplates, onTour: () => startTour(tourOptions) });
+// The tour waits for the recovery question, if there is one.
+initRecovery({ setStatus }).finally(() => setTimeout(() => maybeStartTour(tourOptions), 400));
 initKeyboard({ fileCommands, view2d });
 
 restoreInstalledFonts(); // no prompt: only if permission was given before

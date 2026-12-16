@@ -49,6 +49,18 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     requestRender();
   }
 
+  // Zoom and pan so a box of the design (world mm) fills the view, with a margin in pixels.
+  function fitBox(b, margin = 90) {
+    const aw = size.w - RULER, ah = size.h - RULER;
+    if (!b || aw <= 0 || ah <= 0) return;
+    const w = Math.max(b.maxX - b.minX, 1), h = Math.max(b.maxY - b.minY, 1);
+    cam.scale = Math.max(0.3, Math.min(300, (aw - margin * 2) / w, (ah - margin * 2) / h));
+    cam.ox = RULER + aw / 2 - ((b.minX + b.maxX) / 2) * cam.scale;
+    cam.oy = RULER + ah / 2 + ((b.minY + b.maxY) / 2) * cam.scale;
+    cam.fitted = false;
+    requestRender();
+  }
+
   function zoomAt(sx, sy, factor) {
     const [wx, wy] = view.toWorld([sx, sy]);
     cam.scale = Math.max(0.3, Math.min(300, cam.scale * factor));
@@ -408,7 +420,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
   canvas.tabIndex = 0;
   log.info('2D view ready');
-  return { fitPlate, requestRender, tools, view, zoomBy: (f) => zoomAt(size.w / 2, size.h / 2, f) };
+  return { fitPlate, fitBox, requestRender, tools, view, zoomBy: (f) => zoomAt(size.w / 2, size.h / 2, f) };
 }
 
 export function isTyping(e) {

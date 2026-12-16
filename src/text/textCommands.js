@@ -25,6 +25,16 @@ const normalise = (pieces, w, h) => {
   return pieces.map((pc) => ({ outer: n(pc.outer), holes: pc.holes.map(n) }));
 };
 
+// A text shape's properties (not added to the document), centred on `at`: for templates.
+export async function textShapeProps(text, at, { size = TEXT_DEFAULTS.size, font = DEFAULT_FONT, align = 'center' } = {}) {
+  const params = { text, font, size, letterSpacing: 0, lineSpacing: 1, align };
+  const r = await layout(params);
+  return {
+    type: 'text', x: at[0], y: at[1], width: r.width, height: r.height,
+    params: { ...params, pieces: normalise(r.pieces, r.width, r.height), natural: { w: r.width, h: r.height }, anchor: r.anchor },
+  };
+}
+
 export async function createText(at) {
   const base = appState.textDefaults || {};
   const params = {
