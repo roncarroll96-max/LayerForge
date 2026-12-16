@@ -775,9 +775,9 @@ export function initPropertiesPanel(body, title) {
     const btns = [];
     if (shapes.length >= 2 && !mesh) {
       btns.push(flyoutButton('Boolean…', 'Union, Subtract, Intersection, Weld or the Boolean Assistant', 'boolean', booleanFlyout));
-      btns.push(cmdButton('Combine', 'Make one shape that keeps each outline (Ctrl+K). Break apart separates them again.', combineSelected));
+      btns.push(cmdButton('Combine', 'Join the selected shapes into one shape without merging them: each keeps its own outline and holes (Ctrl+K). Break apart splits them again.', combineSelected));
     }
-    if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Make each separate piece its own shape (Ctrl+Shift+K)', breakApartSelected));
+    if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Split the shape so each separate solid piece becomes its own shape (Ctrl+Shift+K). Holes stay cut into the piece they belong to; they are not filled in or turned into shapes.', breakApartSelected));
     if (!mesh) btns.push(flyoutButton('Offset Path…', 'Grow or shrink the outline, as a copy or the shape itself', 'offset', offsetFlyout));
     const simplifiable = shapes.filter(canSimplify);
     if (simplifiable.length) btns.push(flyoutButton('Simplify…', 'Redraw with fewer nodes', 'simplify', () => simplifyFlyout(simplifiable)));

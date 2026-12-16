@@ -1,5 +1,5 @@
 // Node tool (A): edit the points and curve handles of the selected path.
-//   drag a node to move it (Shift+click adds to the node selection, drag on empty space box-selects: rightwards takes the outlines it encloses, or else the nodes inside; leftwards also the ends of lines it touches)
+//   drag a node to move it (Shift+click adds to the node selection, drag anywhere off the path box-selects, even starting over other shapes (a click on another shape edits that one): rightwards takes the outlines it encloses, or else the nodes inside; leftwards also the ends of lines it touches)
 //   drag a handle to bend the curve (smooth nodes keep both handles in line)
 //   drag a line between two nodes to bend it: its end nodes get curve handles
 //   double-click the outline to add a node, double-click a node to switch corner / smooth
@@ -212,17 +212,30 @@ export function createNodeTool(view) {
       }
     }
     const other = shapeAt(world);
-    if (other && other.id !== shape?.id) {
-      setSelection([other.id]);
-      if (other.type !== 'path' && canConvertToPath(other)) {
-        const count = convertToPath([other]);
-        setStatus(`${other.name} is now an editable path with ${count} nodes (Ctrl+Z to undo)`);
-      } else if (other.type !== 'path') setStatus(hint());
-      view.setHint(hint());
-      return;
-    }
-    if (shape) drag = { kind: 'marquee', a: world, b: world, base: e.shiftKey ? selectedByOutline(shape) : null };
-    else setSelection([]);
+    // With no path being edited, pressing another shape picks it at once. While editing one, a
+    // press anywhere else starts a node box for it, so the box can begin on top of other shapes
+    // (letters, a plate behind it): only a click that doesn't move switches to the shape under it.
+    if (other && other.id !== shape?.id && !shape) { editOther(other); return; }
+    if (shape) {
+      drag = { kind: 'marquee', a: world, b: world, base: e.shiftKey ? selectedByOutline(shape) : null };
+      if (other && other.id !== shape.id) { drag.other = other; drag.startScreen = view.toScreen(world); }
+    } else setSelection([]);
+    view.setHint(hint());
+  }
+
+  // Whether a box drag has moved far enough on screen to count as a drag, not a click.
+  function movedFar(d) {
+    const [sx, sy] = view.toScreen(d.b);
+    return Math.hypot(sx - d.startScreen[0], sy - d.startScreen[1]) >= DRAG_START_PX;
+  }
+
+  // Leave the edited path and edit another shape (made into a path where that's possible).
+  function editOther(other) {
+    setSelection([other.id]);
+    if (other.type !== 'path' && canConvertToPath(other)) {
+      const count = convertToPath([other]);
+      setStatus(`${other.name} is now an editable path with ${count} nodes (Ctrl+Z to undo)`);
+    } else if (other.type !== 'path') setStatus(hint());
     view.setHint(hint());
   }
 
@@ -308,6 +321,14 @@ export function createNodeTool(view) {
         setStatus(`Joined the ends: ${editablePath()?.name || shape.name} is now a closed, filled shape (Ctrl+Z to undo)`);
       }
       view.setHint(hint());
+    }
+    if (drag?.kind === 'marquee' && drag.other && !movedFar(drag)) {
+      // A click (no drag) on another shape: edit that one instead.
+      const other = drag.other;
+      drag = null;
+      editOther(other);
+      view.requestRender();
+      return;
     }
     if (drag?.kind === 'marquee') {
       const shape = editablePath();
