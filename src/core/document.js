@@ -451,8 +451,7 @@ export function duplicateSelected() {
     ...structuredClone(s),
     id: idMap.get(s.id),
     name: `${s.name} copy`,
-    x: s.x + 5,
-    y: s.y - 5,
+    // Exactly on top of the original (same place and height); the copy is selected, ready to move.
     restsOn: idMap.get(s.restsOn) || s.restsOn,  // copies stacked together stay stacked
     groupId: mapGroup(s.groupId),
   }));
