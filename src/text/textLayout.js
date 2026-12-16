@@ -3,7 +3,9 @@ import { flattenNodes } from '../core/pathNodes.js';
 import { piecesFromRings } from '../core/shapeOps.js';
 
 // params: { text, size (mm, the font's em size), letterSpacing (mm), lineSpacing (× normal), align }
-export function layoutText(font, params) {
+// options.letters: also return each letter on its own, letters: [{ char, pieces }] in the same
+// frame as the whole outline (for ungrouping text into one path per letter).
+export function layoutText(font, params, { letters = false } = {}) {
   const size = params.size || 10;
   const scale = size / font.unitsPerEm;
   const lineHeight = ((font.ascender - font.descender) * scale) * (params.lineSpacing || 1);
@@ -16,21 +18,26 @@ export function layoutText(font, params) {
     const baseline = -li * lineHeight;
     let x = 0;
     const rings = [];
+    const perGlyph = [];
     glyphs.forEach((g, gi) => {
-      rings.push(...glyphRings(g, x, baseline, size));
+      const own = glyphRings(g, x, baseline, size);
+      rings.push(...own);
+      if (letters && own.length) perGlyph.push({ char: glyphChar(g, line, gi), rings: own });
       x += (g.advanceWidth || 0) * scale + spacing;
       const next = glyphs[gi + 1];
       if (next && font.getKerningValue) x += font.getKerningValue(g, next) * scale;
     });
     const width = glyphs.length ? x - spacing : 0;
-    return { rings, width };
+    return { rings, width, perGlyph };
   });
 
   const maxW = Math.max(0, ...laid.map((l) => l.width));
   const rings = [];
+  const glyphList = [];
   for (const l of laid) {
     const dx = params.align === 'center' ? (maxW - l.width) / 2 : params.align === 'right' ? maxW - l.width : 0;
     for (const r of l.rings) rings.push(r.map(([x, y]) => [x + dx, y]));
+    for (const g of l.perGlyph) glyphList.push({ char: g.char, rings: g.rings.map((r) => r.map(([x, y]) => [x + dx, y])) });
   }
 
   const pieces = piecesFromRings(rings);
@@ -42,8 +49,12 @@ export function layoutText(font, params) {
   }
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
   const shift = (r) => r.map(([x, y]) => [x - cx, y - cy]);
+  const shiftPieces = (list) => list.map((pc) => ({ outer: shift(pc.outer), holes: pc.holes.map(shift) }));
   return {
-    pieces: pieces.map((pc) => ({ outer: shift(pc.outer), holes: pc.holes.map(shift) })),
+    pieces: shiftPieces(pieces),
+    ...(letters ? {
+      letters: glyphList.map((g) => ({ char: g.char, pieces: shiftPieces(piecesFromRings(g.rings)) })).filter((l) => l.pieces.length),
+    } : {}),
     width: maxX - minX,
     height: maxY - minY,
     // Pinned point (first baseline: left end, middle or right end by alignment), relative to the centre.
@@ -59,6 +70,13 @@ function glyphsFor(font, line) {
   } catch {
     return [...line].map((ch) => font.charToGlyph(ch));
   }
+}
+
+// The character a glyph shows (ligatures and unknown glyphs: their name or the source letter).
+function glyphChar(glyph, line, index) {
+  const code = glyph.unicode ?? glyph.unicodes?.[0];
+  if (code != null) return String.fromCodePoint(code);
+  return glyph.name && glyph.name.length <= 3 ? glyph.name : [...line][index] || '?';
 }
 
 // Glyph outline -> closed rings in mm (font paths are Y-down; flip to Y-up).

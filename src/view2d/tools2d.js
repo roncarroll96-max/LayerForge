@@ -1,7 +1,8 @@
 // 2D tools. Each tool handles pointer events in world mm and can draw an overlay.
 // Rules kept simple on purpose (spec: one clear action per button):
 //   corner handles resize proportionally, side handles resize one direction,
-//   Shift = square / circle / 15° steps, Alt = ignore snapping while dragging.
+//   Shift = square / circle / 15° steps, Alt = snap while dragging (grid and alignment guides;
+//   with grid snapping turned on, Alt moves freely instead).
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
   addShape, updateShapes, setSelection, toggleInSelection, selectedShapes, getShape, setKeyShape,
@@ -36,9 +37,18 @@ const HANDLE_PX = 7;
 const ROTATE_GAP_PX = 26;
 const DRAG_START_PX = 3;
 const DEFAULT_SIZE = 20; // mm, used when you click without dragging
+// The grab hand in the middle of the selection box: drag it to move the selection (handy for
+// thin lines, text and shapes under other shapes). Hidden when the box is too small on screen
+// to fit it between the resize handles.
+const HAND_PX = 13;          // radius of its round badge
+const HAND_MIN_BOX_PX = 56;  // the box must be at least this wide and tall on screen
+// A simple open hand, drawn with lines in a 24×24 box.
+const HAND_ICON = new Path2D('M8.5 12.5V7a1.2 1.2 0 0 1 2.4 0v4.5M10.9 11V5.5a1.2 1.2 0 0 1 2.4 0V11'
+  + 'M13.3 11V6.2a1.2 1.2 0 0 1 2.4 0v5M15.7 11.5V8.6a1.2 1.2 0 0 1 2.4 0v5.6c0 3.4-2.4 5.8-5.8 5.8h-.9'
+  + 'c-2.2 0-3.5-.9-4.7-2.6l-2.4-3.6a1.2 1.2 0 0 1 2-1.4l1.7 2.1');
 
 export const TOOL_INFO = {
-  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move (or the hand in the middle) · pink guides show what lines up (let go while one shows to land exactly on it) · hold Alt to snap to the grid · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
   node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
@@ -101,7 +111,8 @@ export function createTools(view) {
       const top = toWorld(s, [0, s.height / 2]);
       const rot = toWorld(s, [0, s.height / 2 + ROTATE_GAP_PX / view.scale]);
       const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => toWorld(s, [(a * s.width) / 2, (b * s.height) / 2]));
-      return { single: s, handles, top, rot, corners, center: [s.x, s.y] };
+      const hand = s.width * view.scale >= HAND_MIN_BOX_PX && s.height * view.scale >= HAND_MIN_BOX_PX;
+      return { single: s, handles, top, rot, corners, center: [s.x, s.y], hand };
     }
     const b = shapesBBox(shapes);
     const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
@@ -113,7 +124,8 @@ export function createTools(view) {
     const top = [cx, b.maxY];
     const rot = [cx, b.maxY + ROTATE_GAP_PX / view.scale];
     const corners = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
-    return { single: null, box: b, handles, top, rot, corners, center: [cx, cy] };
+    const hand = hw * 2 * view.scale >= HAND_MIN_BOX_PX && hh * 2 * view.scale >= HAND_MIN_BOX_PX;
+    return { single: null, box: b, handles, top, rot, corners, center: [cx, cy], hand };
   }
 
   function handleAt(world) {
@@ -121,6 +133,7 @@ export function createTools(view) {
     if (!f) return null;
     if (screenDist(world, f.rot) <= HANDLE_PX + 2) return { kind: 'rotate', frame: f };
     for (const h of f.handles) if (screenDist(world, h.pt) <= HANDLE_PX) return { kind: 'resize', frame: f, h };
+    if (f.hand && screenDist(world, f.center) <= HAND_PX + 2) return { kind: 'grab', frame: f };
     return null;
   }
 
@@ -134,6 +147,7 @@ export function createTools(view) {
   }
 
   function cursorForHandle(hit) {
+    if (hit.kind === 'grab') return 'grab';
     if (hit.kind === 'rotate') return 'grab';
     const { hx, hy } = hit.h;
     const rot = hit.frame.single ? hit.frame.single.rotation : 0;
@@ -147,12 +161,24 @@ export function createTools(view) {
   // ---------- select tool ----------
   function selectDown({ e, world }) {
     const hit = handleAt(world);
+    if (hit?.kind === 'grab') {
+      // Move the whole selection from the hand, wherever the shapes themselves are.
+      beginGesture();
+      view.setCursor('grabbing');
+      drag = {
+        kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: null, viaHand: true,
+        orig: new Map(selectedShapes().map((s) => [s.id, { x: s.x, y: s.y }])),
+        ...guideTargets(),
+      };
+      return;
+    }
     if (hit) {
       const shapes = selectedShapes();
       beginGesture();
       drag = {
         kind: hit.kind, frame: hit.frame, h: hit.h, start: world,
         orig: new Map(shapes.map((s) => [s.id, structuredClone(s)])),
+        ...(hit.kind === 'resize' ? guideTargets() : {}),
         startAngle: Math.atan2(world[1] - hit.frame.center[1], world[0] - hit.frame.center[0]),
       };
       return;
@@ -171,6 +197,7 @@ export function createTools(view) {
       drag = {
         kind: 'move', start: world, started: false, startScreen: view.toScreen(world), clickedId: shape.id, wasSelected,
         orig: new Map(selectedShapes().map((s) => [s.id, { x: s.x, y: s.y }])),
+        ...guideTargets(),
       };
       return;
     }
@@ -193,21 +220,151 @@ export function createTools(view) {
         if (Math.hypot(sx - drag.startScreen[0], sy - drag.startScreen[1]) < DRAG_START_PX) return;
         drag.started = true;
       }
-      const dx = view.snapDelta(world[0] - drag.start[0], e);
-      const dy = view.snapDelta(world[1] - drag.start[1], e);
-      updateShapes([...drag.orig.keys()], (s) => {
-        const o = drag.orig.get(s.id);
-        s.x = o.x + dx; s.y = o.y + dy;
-      });
+      moveSelection(drag, world, e);
     } else if (drag.kind === 'marquee') {
       drag.b = world;
       view.requestRender();
     } else if (drag.kind === 'resize') {
-      drag.frame.single ? resizeSingle(drag, view.snapPoint(world, e)) : resizeMulti(drag, view.snapPoint(world, e));
+      drag.last = { p: view.snapPoint(world, e), e };
+      resizeWithGuides(drag, drag.last.p, e);
     } else if (drag.kind === 'rotate') {
       rotateSelection(drag, world, e);
     }
   }
+
+  // Move the selection for the pointer at `world`. Alignment guides show when an edge or centre
+  // comes close to another shape's (or the plate's); while snapping (Alt), or when the shapes are
+  // let go (settle), the selection lands exactly on the nearest one.
+  function moveSelection(d, world, e, settle = false) {
+    d.last = { world, e };
+    const rawX = world[0] - d.start[0], rawY = world[1] - d.start[1];
+    let dx = view.snapDelta(rawX, e);
+    let dy = view.snapDelta(rawY, e);
+    const gx = nearestGuide(d, 'x', rawX), gy = nearestGuide(d, 'y', rawY);
+    if (settle || view.snapping(e)) {
+      if (gx) dx = rawX + gx.shift;
+      if (gy) dy = rawY + gy.shift;
+    }
+    d.guides = [...guidesAt(d, 'x', dx, dy), ...guidesAt(d, 'y', dx, dy)];
+    updateShapes([...d.orig.keys()], (s) => {
+      const o = d.orig.get(s.id);
+      s.x = o.x + dx; s.y = o.y + dy;
+    });
+  }
+
+  // ---------- alignment guides ----------
+  // Lines of a box: x: left, centre, right; y: bottom, middle, top.
+  const GUIDE_PX = 6; // how close (on screen) an edge or centre must come to show a guide
+  const linesOf = (b) => ({
+    x: [['left', b.minX], ['center', (b.minX + b.maxX) / 2], ['right', b.maxX]],
+    y: [['bottom', b.minY], ['middle', (b.minY + b.maxY) / 2], ['top', b.maxY]],
+  });
+
+  // At the start of a move: the selection's box and every box it can line up with (other visible
+  // shapes, and the build plate).
+  function guideTargets() {
+    const sel = selectedShapes();
+    const box = shapesBBox(sel);
+    if (!box) return { box: null, targets: [] };
+    const ids = new Set(sel.map((s) => s.id));
+    const targets = appState.doc.shapes.filter((s) => !ids.has(s.id) && isShown(s))
+      .map((s) => ({ box: shapesBBox([s]), name: s.name })).filter((t) => t.box);
+    const { width: pw, depth: pd } = appState.plate;
+    targets.push({ box: { minX: -pw / 2, maxX: pw / 2, minY: -pd / 2, maxY: pd / 2 }, name: 'build plate', plate: true });
+    return { box, targets };
+  }
+
+  // The nearest guide on one axis for a move of d mm: { shift } (mm to add to land on it), or null.
+  function nearestGuide(d, axis, delta) {
+    if (!d.box) return null;
+    const tol = GUIDE_PX / view.scale;
+    let best = null;
+    const mine = linesOf(d.box)[axis];
+    for (const t of d.targets) {
+      for (const [, tv] of linesOf(t.box)[axis]) {
+        for (const [, mv] of mine) {
+          const gap = tv - (mv + delta);
+          if (Math.abs(gap) <= tol && (!best || Math.abs(gap) < Math.abs(best.shift))) best = { shift: gap };
+        }
+      }
+    }
+    return best;
+  }
+
+  // Every guide on one axis for a move of (dx, dy): lines where the moved box lines up (within
+  // GUIDE_PX) with a target, the closest ones only. Exact ones are drawn solid, near ones dashed.
+  function guidesAt(d, axis, dx, dy) {
+    if (!d.box) return [];
+    return guidesOn(d, { minX: d.box.minX + dx, maxX: d.box.maxX + dx, minY: d.box.minY + dy, maxY: d.box.maxY + dy }, axis);
+  }
+
+  // Guides for a box where it is now. kinds (optional): only these lines of the box count (for
+  // resizing: the edges being dragged).
+  function guidesOn(d, moved, axis, kinds = null) {
+    const tol = GUIDE_PX / view.scale;
+    const found = [];
+    for (const t of d.targets) {
+      for (const [tk, tv] of linesOf(t.box)[axis]) {
+        for (const [mk, mv] of linesOf(moved)[axis]) {
+          if (kinds && !kinds.includes(mk)) continue;
+          const gap = Math.abs(tv - mv);
+          if (gap <= tol) found.push({ axis, at: tv, gap, mine: mk, theirs: tk, moved, target: t });
+        }
+      }
+    }
+    if (!found.length) return [];
+    const least = Math.min(...found.map((g) => g.gap));
+    return found.filter((g) => g.gap <= least + 1e-6);
+  }
+
+  // ---------- guides while resizing ----------
+  // The edges a resize handle drags, in world terms: { x: ['right'], y: [] } and so on. Only for
+  // a box lined up with the page (a shape turned by a multiple of 90°, or several shapes);
+  // null for a shape at another angle.
+  function resizeEdges(d) {
+    const s = d.frame.single;
+    if (s && Math.abs(((s.rotation % 90) + 90) % 90) > 0.01 && Math.abs(((s.rotation % 90) + 90) % 90 - 90) > 0.01) return null;
+    const dir = [d.h.pt[0] - d.frame.center[0], d.h.pt[1] - d.frame.center[1]];
+    const eps = 1e-6;
+    return {
+      x: dir[0] > eps ? ['right'] : dir[0] < -eps ? ['left'] : [],
+      y: dir[1] > eps ? ['top'] : dir[1] < -eps ? ['bottom'] : [],
+    };
+  }
+
+  // Resize to point p, then show the guides for the dragged edges. While snapping (Alt), the
+  // nearest dragged edge moves onto its guide.
+  function resizeWithGuides(d, p, e, settle = false) {
+    const apply = (pt) => (d.frame.single ? resizeSingle(d, pt) : resizeMulti(d, pt));
+    apply(p);
+    const edges = d.box ? resizeEdges(d) : null;
+    if (!edges) { d.guides = []; return; }
+    const boxNow = () => shapesBBox(selectedShapes());
+    let box = boxNow();
+    if (settle || view.snapping(e)) {
+      let best = null;
+      for (const axis of ['x', 'y']) {
+        for (const g of guidesOn(d, box, axis, edges[axis])) {
+          if (!best || g.gap < best.gap) best = g;
+        }
+      }
+      if (best && best.gap > 1e-9) {
+        const lines = Object.fromEntries(linesOf(box)[best.axis]);
+        const shift = best.at - lines[best.mine];
+        apply(best.axis === 'x' ? [p[0] + shift, p[1]] : [p[0], p[1] + shift]);
+        box = boxNow();
+      }
+    }
+    d.guides = [...guidesOn(d, box, 'x', edges.x), ...guidesOn(d, box, 'y', edges.y)];
+  }
+
+  const GUIDE_NAMES = { left: 'left', center: 'center', right: 'right', bottom: 'bottom', middle: 'middle', top: 'top' };
+  const guideLabel = (g) => {
+    const what = g.mine === g.theirs
+      ? { left: 'Left edges', center: 'Centers', right: 'Right edges', bottom: 'Bottom edges', middle: 'Middles', top: 'Top edges' }[g.mine]
+      : `${GUIDE_NAMES[g.mine]} to ${GUIDE_NAMES[g.theirs]}`.replace(/^./, (c) => c.toUpperCase());
+    return g.target.plate ? `${what} · plate` : what;
+  };
 
   // Box selection. Dragging right (enclosing): only shapes entirely inside the box. Dragging left
   // (crossing): shapes inside the box or touched by its edges.
@@ -232,9 +389,15 @@ export function createTools(view) {
   }
 
   function selectUp() {
+    // Let go while a guide shows: land exactly on it (part of the same undo step).
+    if (drag?.guides?.length && drag.last) {
+      if (drag.kind === 'move' && drag.started) moveSelection(drag, drag.last.world, drag.last.e, true);
+      else if (drag.kind === 'resize') resizeWithGuides(drag, drag.last.p, drag.last.e, true);
+      drag.guides = [];
+    }
     // A plain click (no drag) on a shape inside a multi-selection selects just that shape, except
     // when aligning to a key object: then it makes that item the key and keeps the selection.
-    if (drag?.kind === 'move' && !drag.started) {
+    if (drag?.kind === 'move' && !drag.started && drag.clickedId) {
       const unit = withGroups([drag.clickedId]);
       const sel = appState.selection;
       const isUnit = sel.length === unit.length && unit.every((id) => sel.includes(id));
@@ -248,6 +411,7 @@ export function createTools(view) {
       }
     }
     endGesture();
+    if (drag?.guides?.length) view.requestRender();
     if (drag?.kind === 'marquee') {
       const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
       const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
@@ -689,6 +853,68 @@ export function createTools(view) {
     ctx.stroke();
   }
 
+  // Alignment guides: a magenta line through both boxes, with what lines up, e.g. "Centers".
+  // Solid when exactly in line, dashed when only close (hold Alt to snap onto it).
+  const GUIDE_COLOR = '#ff4fd8';
+  function drawGuides(ctx, guides) {
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.font = '11px "Segoe UI", sans-serif';
+    const labelled = new Set();
+    for (const g of guides) {
+      const a = g.moved, b = g.target.box;
+      const pad = 6 / view.scale;
+      const [p, q] = g.axis === 'x'
+        ? [[g.at, Math.min(a.minY, b.minY) - pad], [g.at, Math.max(a.maxY, b.maxY) + pad]]
+        : [[Math.min(a.minX, b.minX) - pad, g.at], [Math.max(a.maxX, b.maxX) + pad, g.at]];
+      const [px, py] = view.toScreen(p), [qx, qy] = view.toScreen(q);
+      ctx.strokeStyle = GUIDE_COLOR;
+      ctx.setLineDash(g.gap < 1e-3 ? [] : [4, 3]);
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(qx, qy); ctx.stroke();
+      // the matching point on each box
+      ctx.setLineDash([]);
+      ctx.fillStyle = GUIDE_COLOR;
+      for (const box of [a, b]) {
+        const mid = g.axis === 'x' ? [g.at, (box.minY + box.maxY) / 2] : [(box.minX + box.maxX) / 2, g.at];
+        const [mx, my] = view.toScreen(mid);
+        ctx.fillRect(mx - 2.5, my - 2.5, 5, 5);
+      }
+      const text = guideLabel(g);
+      const key = `${g.axis}${text}`;
+      if (labelled.has(key)) continue;
+      labelled.add(key);
+      const w = ctx.measureText(text).width + 8;
+      const [lx, ly] = g.axis === 'x' ? [px - w / 2, Math.min(py, qy) - 18] : [Math.max(px, qx) + 4, py - 8];
+      ctx.fillStyle = GUIDE_COLOR;
+      ctx.fillRect(lx, ly, w, 15);
+      ctx.fillStyle = '#15171c';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(text, lx + 4, ly + 8);
+    }
+    ctx.restore();
+  }
+
+  // The grab hand: a dark round badge with an orange hand (filled orange while dragging).
+  function drawHand(ctx, [x, y], active) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, HAND_PX, 0, Math.PI * 2);
+    ctx.fillStyle = active ? ACCENT : 'rgba(21,23,28,0.85)';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = ACCENT;
+    ctx.stroke();
+    const k = (HAND_PX * 1.45) / 24; // the 24-unit icon fills most of the badge
+    ctx.translate(x - 12 * k, y - 12.6 * k);
+    ctx.scale(k, k);
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = active ? '#15171c' : ACCENT;
+    ctx.stroke(HAND_ICON);
+    ctx.restore();
+  }
+
   function drawOverlay(ctx) {
     const t = appState.tool;
     ctx.lineWidth = 1.5;
@@ -716,6 +942,7 @@ export function createTools(view) {
         const [rx, ry] = view.toScreen(f.rot);
         ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2);
         ctx.fillStyle = ACCENT; ctx.fill();
+        if (f.hand) drawHand(ctx, view.toScreen(f.center), drag?.viaHand);
       }
       // The key object, when the others line up to it: a solid box marked KEY.
       if (appState.alignTo === 'key' && appState.keyId && appState.selection.includes(appState.keyId)) {
@@ -749,6 +976,7 @@ export function createTools(view) {
         ctx.strokeRect(ax, ay, bx - ax, by - ay);
         ctx.setLineDash([]);
       }
+      if (((drag?.kind === 'move' && drag.started) || drag?.kind === 'resize') && drag.guides?.length) drawGuides(ctx, drag.guides);
     }
 
     if (t === 'node') nodeTool.drawOverlay(ctx, strokeWorld);

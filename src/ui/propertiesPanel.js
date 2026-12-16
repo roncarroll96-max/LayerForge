@@ -23,7 +23,7 @@ import { setStatus } from './shell.js';
 import { runBoolean, keepToggle } from './booleanTools.js';
 import { setLift } from '../core/transform3d.js';
 import { BOOLEAN_OPS, booleanReason } from '../core/booleanCommands.js';
-import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape } from '../text/textCommands.js';
+import { updateText, effectiveSize, setEffectiveSize, convertSelectedTextToShape, ungroupSelection } from '../text/textCommands.js';
 import {
   listFamilies, fontAvailable, fontRefFor, localFontsSupported, localFontsLoaded, loadInstalledFonts, loadFontFile,
 } from '../text/fonts.js';
@@ -135,7 +135,7 @@ export function initPropertiesPanel(body, title) {
       numField('Depth', appState.plate.depth, (v) => setPlate({ depth: v }), { min: 20, max: 1000, step: 1 }),
     );
     section('Snapping');
-    row(checkbox('Snap to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }), 'Shortcut: # · hold Alt while dragging to ignore'));
+    row(checkbox('Snap to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }), 'Off: hold Alt while dragging to snap to the grid · on: always snap, Alt to move freely · shortcut: # · letting go on a pink alignment guide always lines up exactly'));
     row(numField('Grid step', appState.snap.step, (v) => setState({ snap: { ...appState.snap, step: v } }), { min: 0.1, max: 50, step: 0.5 }));
     renderLayer();
     section('Printing');
@@ -659,12 +659,25 @@ export function initPropertiesPanel(body, title) {
       return b;
     });
     buttonGrid(alignBtns, 3);
-    buttonGrid([cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Break apart work on the letters. The text is no longer editable.', convertSelectedTextToShape)], 1);
+    buttonGrid([
+      cmdButton('Ungroup into letters', 'Split the text into one editable path per letter, to move or node-edit each letter on its own (Ctrl+Shift+G). The text is no longer editable.', () => {
+        ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true));
+        return '';
+      }),
+      cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Break apart work on the letters. The text is no longer editable.', convertSelectedTextToShape),
+    ], 2);
   }
 
+  // New text, or a double-click on text: bring the Text box into view (the Properties tab, if
+  // the Layers tab is open) and put the cursor in it, with the words selected ready to type over.
   window.addEventListener('layerforge:edit-text', () => {
     const ta = body.querySelector('#textInput');
-    if (ta) { ta.focus(); ta.select(); }
+    if (!ta) return;
+    const page = ta.closest('[data-panel-page]');
+    if (page?.hidden) document.querySelector(`[data-panel-tab="${page.dataset.panelPage}"]`)?.click();
+    ta.scrollIntoView({ block: 'nearest' });
+    ta.focus();
+    ta.select();
   });
 
   function renderNodes(s) {
@@ -698,7 +711,7 @@ export function initPropertiesPanel(body, title) {
     if (outlines > 1) btns.push(cmdButton('Delete outline', 'Remove the whole outline being edited (a piece or a hole)', deleteActiveContour));
     buttonGrid(btns);
     row(checkbox('Snap nodes to grid', appState.snap.enabled, (v) => setState({ snap: { ...appState.snap, enabled: v } }),
-      `Dragged nodes land on the ${appState.snap.step} mm grid · shortcut: # · hold Alt while dragging to ignore`));
+      `Dragged nodes land on the ${appState.snap.step} mm grid · shortcut: # · off: hold Alt while dragging to snap · on: Alt to move freely`));
     const tip = document.createElement('p');
     tip.className = 'hint small';
     tip.textContent = 'Drag a line between two nodes to bend it into a curve.';

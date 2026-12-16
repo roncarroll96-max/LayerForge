@@ -29,7 +29,7 @@ export const appState = {
   selection: [],           // selected shape ids
   tool: 'select',
   tool3d: 'move',          // 3D view: select | move | rotate | scale | drop (pick what to rest on)
-  snap: { enabled: true, step: 1 }, // mm
+  snap: { enabled: false, step: 1 }, // mm; off: hold Alt while dragging to snap
   lockProportions: true,
 
   nodeSelection: [],       // node tool: selected node indices of the selected path
@@ -51,7 +51,7 @@ export const appState = {
   silhouette: { border: 2, joinGaps: 0, thickness: 2, keepHoles: false, lift: true }, // last used Silhouette settings
   preview: { status: 'idle', shapes: 0, colors: 0, triangles: 0, buildMs: 0, problems: [] },
 
-  currentFilament: 'orange',
+  currentFilament: 'white',
   activePalette: 'inland-pla',
   colorsVersion: 0,        // bumps when custom colors change
 };

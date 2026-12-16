@@ -21,13 +21,15 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     toScreen: ([x, y]) => [x * cam.scale + cam.ox, -y * cam.scale + cam.oy],
     toWorld: ([sx, sy]) => [(sx - cam.ox) / cam.scale, -(sy - cam.oy) / cam.scale],
     get scale() { return cam.scale; },
+    // Snapping is on while Alt is held (or, with "Snap to grid" turned on, unless Alt is held).
+    snapping: (e) => appState.snap.enabled !== !!e?.altKey,
     snapPoint(pt, e) {
-      if (!appState.snap.enabled || e?.altKey) return pt;
+      if (!view.snapping(e)) return pt;
       const st = appState.snap.step;
       return [Math.round(pt[0] / st) * st, Math.round(pt[1] / st) * st];
     },
     snapDelta(d, e) {
-      if (!appState.snap.enabled || e?.altKey) return d;
+      if (!view.snapping(e)) return d;
       const st = appState.snap.step;
       return Math.round(d / st) * st;
     },

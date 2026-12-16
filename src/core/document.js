@@ -432,6 +432,33 @@ export function deleteSelected() {
   setSelection([]);
 }
 
+// Names for copies: "Ellipse 1" -> "Ellipse 1 - Copy (1)", then "(2)", "(3)"... Copying a copy
+// counts on from the same original ("Ellipse 1 - Copy (2)" -> "Ellipse 1 - Copy (3)"); old-style
+// " copy copy" endings are tidied the same way. copyNamer(names) gives a function that numbers
+// each copy past every name in `names` and the copies it has already named.
+const COPY_END = /(?: - Copy \((\d+)\)| copy)$/i;
+export function copyBaseName(name) {
+  let base = String(name ?? '');
+  while (COPY_END.test(base)) base = base.replace(COPY_END, '');
+  return base || String(name ?? '');
+}
+export function copyNamer(names) {
+  const highest = new Map();
+  const note = (n) => {
+    const m = / - Copy \((\d+)\)$/i.exec(n);
+    if (!m) return;
+    const base = copyBaseName(n);
+    highest.set(base, Math.max(highest.get(base) || 0, +m[1]));
+  };
+  for (const n of names) note(n);
+  return (name) => {
+    const base = copyBaseName(name);
+    const next = `${base} - Copy (${(highest.get(base) || 0) + 1})`;
+    note(next);
+    return next;
+  };
+}
+
 export function duplicateSelected() {
   const src = selectedShapes();
   if (!src.length) return;
@@ -447,17 +474,19 @@ export function duplicateSelected() {
     }
   }
   const mapGroup = (g) => (g ? groupMap.get(g) || g : null);
+  const shapeName = copyNamer(appState.doc.shapes.map((s) => s.name));
+  const groupName = copyNamer(Object.values(groups).map((g) => g.name || 'Group'));
   const copies = src.map((s) => ({
     ...structuredClone(s),
     id: idMap.get(s.id),
-    name: `${s.name} copy`,
+    name: shapeName(s.name),
     // Exactly on top of the original (same place and height); the copy is selected, ready to move.
     restsOn: idMap.get(s.restsOn) || s.restsOn,  // copies stacked together stay stacked
     groupId: mapGroup(s.groupId),
   }));
   changeDoc((doc) => {
     for (const [oldId, newGroupId] of groupMap) {
-      doc.groups[newGroupId] = { name: `${groups[oldId]?.name || 'Group'} copy`, parentId: mapGroup(groups[oldId]?.parentId) };
+      doc.groups[newGroupId] = { name: groupName(groups[oldId]?.name || 'Group'), parentId: mapGroup(groups[oldId]?.parentId) };
     }
     doc.shapes.push(...copies);
     pruneGroups(doc);

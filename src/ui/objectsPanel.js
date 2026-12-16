@@ -8,7 +8,7 @@
 import { appState, subscribe } from '../core/appState.js';
 import {
   setSelection, toggleInSelection, updateShapes, reorderSelected, duplicateSelected, deleteSelected,
-  groupSelected, ungroupSelected, groupMembers, renameGroup, changeDoc, groupChain, setKeyShape,
+  groupSelected, groupMembers, renameGroup, changeDoc, groupChain, setKeyShape,
 } from '../core/document.js';
 import {
   addLayer, setActiveLayer, updateLayer, moveLayer, moveLayerTo, duplicateLayer, selectLayerShapes,
@@ -19,6 +19,7 @@ import { showObjectMenu } from './objectMenu.js';
 import { showContextMenu } from './contextMenu.js';
 import { askDeleteLayer } from './layerDialogs.js';
 import { setStatus } from './shell.js';
+import { ungroupSelection, canUngroup } from '../text/textCommands.js';
 
 const EYE_OPEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
 const EYE_SHUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A11 11 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3 3.6M6.6 6.6C3.7 8.4 2 12 2 12s3.6 6 10 6a10 10 0 0 0 4.4-1"/></svg>';
@@ -37,7 +38,8 @@ export function initObjectsPanel(list, toolbar) {
     ['Raise', 'Move up one within its layer (Page Up)', () => reorderSelected(1), 1],
     ['Lower', 'Move down one within its layer (Page Down)', () => reorderSelected(-1), 1],
     ['Group', 'Group the selected shapes so they select and move together (Ctrl+G). Selected groups go inside the new group.', groupSelected, 2],
-    ['Ungroup', 'Open up the selected group one level (Ctrl+Shift+G)', ungroupSelected, 'grouped'],
+    ['Ungroup', 'Open up the selected group one level, or split a text into one path per letter (Ctrl+Shift+G)',
+      () => ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true)), 'grouped'],
     ['Duplicate', 'Duplicate (Ctrl+D)', duplicateSelected, 1],
     ['Delete', 'Delete (Delete key)', deleteSelected, 1],
   ];
@@ -336,7 +338,7 @@ export function initObjectsPanel(list, toolbar) {
     const doc = appState.doc;
     const selShapes = doc.shapes.filter((s) => sel.has(s.id));
     for (const { b, needs } of actionButtons) {
-      b.disabled = needs === 'grouped' ? !selShapes.some((s) => s.groupId) : sel.size < needs;
+      b.disabled = needs === 'grouped' ? !canUngroup(selShapes) : sel.size < needs;
     }
     const foldBtn = actionButtons[1].b;
     foldBtn.textContent = allFolded() ? 'Open all' : 'Fold all';

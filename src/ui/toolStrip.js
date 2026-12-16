@@ -57,7 +57,9 @@ export function initToolStrip(container, { onFit, afterTools }) {
   function refresh() {
     for (const [name, b] of Object.entries(buttons)) b.classList.toggle('active', appState.tool === name);
     snap.classList.toggle('active', appState.snap.enabled);
-    snap.title = `Snap to ${appState.snap.step} mm grid: ${appState.snap.enabled ? 'on' : 'off'} (# key) · hold Alt while dragging to ignore snapping`;
+    snap.title = appState.snap.enabled
+      ? `Snap to ${appState.snap.step} mm grid: always on (# key) · hold Alt while dragging to move freely`
+      : `Snap to ${appState.snap.step} mm grid: only while you hold Alt (# key turns it always on) · letting go on a pink alignment guide always lines up exactly`;
   }
   subscribe((s, patch) => { if ('tool' in patch || 'snap' in patch) refresh(); });
   refresh();

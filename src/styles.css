@@ -180,6 +180,21 @@ body.resizing-panel canvas { pointer-events: none; }
 .tool-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .tool-btn:hover { background: var(--panel-2); color: var(--text); }
 .tool-btn.active { background: rgba(240, 138, 36, 0.18); color: var(--accent-2); }
+.bar-grip { flex: none; cursor: grab; border-radius: 3px; opacity: 0.55;
+  background-image: radial-gradient(circle, var(--text-dim) 1px, transparent 1.3px); background-size: 4px 4px; }
+.bar-grip:hover { opacity: 1; background-color: var(--panel-2); }
+.bar-grip.grip-top { height: 10px; margin: 0 4px 2px; }
+.bar-grip.grip-left { width: 10px; align-self: stretch; margin: 2px 2px 2px 0; }
+.moving, .moving .bar-grip { cursor: grabbing; }
+.moving { box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45); z-index: 12; }
+.node-bar { left: 82px; top: 80px; }
+.node-bar[hidden] { display: none; }
+.node-bar .nb-node { fill: var(--panel); stroke-width: 1.4; }
+.node-bar .nb-add { stroke: #3ddc84; stroke-width: 2.2; }
+.node-bar .nb-cut { stroke: #ef5b5b; stroke-width: 2; }
+.node-bar .nb-handle { stroke-width: 1.1; stroke-dasharray: 2 1.6; }
+.node-bar .nb-smooth { fill: #4aa3ff; stroke: #4aa3ff; }
+.node-bar .nb-corner { fill: #ef5b5b; stroke: #ef5b5b; }
 .tool-sep { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 3px 0; }
 
 /* ---------- Objects list ---------- */
@@ -423,6 +438,7 @@ body.drop-hot::after {
 /* ---------- right-click menu ---------- */
 .context-menu {
   position: fixed; z-index: 1000; min-width: 230px; padding: 4px;
+  max-height: calc(100vh - 8px); overflow-y: auto; overscroll-behavior: contain;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }

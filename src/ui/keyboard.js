@@ -2,10 +2,11 @@
 import { appState, setState, is2dMode } from '../core/appState.js';
 import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
-  undo, redo, groupSelected, ungroupSelected,
+  undo, redo, groupSelected,
 } from '../core/document.js';
 import { combineSelected, breakApartSelected, alignSelected, centerOnPlate } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
+import { ungroupSelection } from '../text/textCommands.js';
 import { runBoolean, openBooleanAssistant } from './booleanTools.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
 import { isTyping } from '../view2d/canvas2d.js';
@@ -31,7 +32,12 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }
     if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
     if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
-    if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? ungroupSelected() : groupSelected(); return; }
+    if (ctrl && k === 'g') {
+      e.preventDefault();
+      if (!e.shiftKey) groupSelected();
+      else ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true));
+      return;
+    }
     if (ctrl && k === 'b' && !e.shiftKey) { e.preventDefault(); openBooleanAssistant(); return; }
     if (ctrl) return;
 

@@ -9,8 +9,11 @@ export function closeContextMenu() {
   window.removeEventListener('pointerdown', onOutside, true);
   window.removeEventListener('keydown', onKey, true);
   window.removeEventListener('resize', closeContextMenu);
-  window.removeEventListener('wheel', closeContextMenu, true);
+  window.removeEventListener('wheel', onWheel, true);
 }
+
+// Scrolling over a long menu scrolls it; scrolling anywhere else closes it.
+function onWheel(e) { if (open && !open.contains(e.target)) closeContextMenu(); }
 
 function onOutside(e) { if (open && !open.contains(e.target)) closeContextMenu(); }
 
@@ -55,15 +58,15 @@ export function showContextMenu(clientX, clientY, items) {
     menu.appendChild(b);
   }
   document.body.appendChild(menu);
-  // Keep it on screen.
+  // Keep it on screen; a menu taller than the window scrolls (see .context-menu).
   const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(clientX, window.innerWidth - r.width - 4)}px`;
-  menu.style.top = `${Math.min(clientY, window.innerHeight - r.height - 4)}px`;
+  menu.style.left = `${Math.max(4, Math.min(clientX, window.innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(clientY, window.innerHeight - r.height - 4))}px`;
   open = menu;
   window.addEventListener('pointerdown', onOutside, true);
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', closeContextMenu);
-  window.addEventListener('wheel', closeContextMenu, true);
+  window.addEventListener('wheel', onWheel, true);
   return menu;
 }
 

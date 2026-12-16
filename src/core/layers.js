@@ -9,7 +9,7 @@
 // base, 0 by default; set by moving up and down in 3D or dropping onto another object)
 import { appState, setState } from './appState.js';
 import {
-  changeDoc, newId, setSelection, groupChain, groupMembers, pruneGroups, resolveHeights,
+  changeDoc, newId, setSelection, groupChain, groupMembers, pruneGroups, resolveHeights, copyNamer,
 } from './document.js';
 import { isCutter } from './geometry.js';
 
@@ -226,7 +226,9 @@ export function duplicateLayer(id) {
   const doc0 = appState.doc;
   const L = layerById(id);
   if (!L) return '';
-  const copy = makeLayer(`${L.name} copy`, L.thickness, { inlay: L.inlay });
+  const copy = makeLayer(copyNamer(doc0.layers.map((l) => l.name))(L.name), L.thickness, { inlay: L.inlay });
+  const shapeName = copyNamer(doc0.shapes.map((s) => s.name));
+  const groupName = copyNamer(Object.values(doc0.groups).map((g) => g.name || 'Group'));
   const src = shapesOnLayer(id);
   const onLayer = new Set(src.map((s) => s.id));
   const groupMap = new Map();
@@ -236,13 +238,13 @@ export function duplicateLayer(id) {
     }
   }
   const copies = src.map((s) => ({
-    ...structuredClone(s), id: newId(), name: `${s.name} copy`, layerId: copy.id,
+    ...structuredClone(s), id: newId(), name: shapeName(s.name), layerId: copy.id,
     groupId: groupChain(s.groupId).map((g) => groupMap.get(g)).find(Boolean) || null,
   }));
   changeDoc((doc) => {
     for (const [oldId, gid] of groupMap) {
       const parent = doc0.groups[oldId]?.parentId;
-      doc.groups[gid] = { name: `${doc0.groups[oldId]?.name || 'Group'} copy`, parentId: groupMap.get(parent) || null };
+      doc.groups[gid] = { name: groupName(doc0.groups[oldId]?.name || 'Group'), parentId: groupMap.get(parent) || null };
     }
     doc.layers.splice(layerIndex(id) + 1, 0, copy);
     doc.shapes.push(...copies);

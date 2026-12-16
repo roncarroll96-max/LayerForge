@@ -5,8 +5,13 @@
 // baseline for left-aligned text), relative to the outline's centre, in natural mm. Typing keeps
 // the anchor still, so text grows from where you put it.
 import { appState, setState } from '../core/appState.js';
-import { addShape, updateShapes, selectedShapes, getShape } from '../core/document.js';
-import { toWorld, DEG } from '../core/geometry.js';
+import {
+  addShape, updateShapes, selectedShapes, getShape, replaceShapes, setSelection, beginGesture, endGesture,
+  ungroupSelected,
+} from '../core/document.js';
+import { toWorld, DEG, copyStyle, tiltOf } from '../core/geometry.js';
+import { regionFrom } from '../core/shapeCommands.js';
+import { convertToPath } from '../core/nodeCommands.js';
 import { getFont, DEFAULT_FONT } from './fonts.js';
 import { layoutText } from './textLayout.js';
 import { createLogger } from '../core/log.js';
@@ -14,9 +19,9 @@ import { createLogger } from '../core/log.js';
 const log = createLogger('text');
 const TEXT_DEFAULTS = { size: 10, letterSpacing: 0, lineSpacing: 1, align: 'left' };
 
-async function layout(params) {
+async function layout(params, options) {
   const font = await getFont(params.font);
-  return layoutText(font, params);
+  return layoutText(font, params, options);
 }
 
 const normalise = (pieces, w, h) => {
@@ -115,6 +120,60 @@ export function convertSelectedTextToShape() {
     s.params = { pieces: s.params.pieces };
   });
   return `Converted ${texts.length} text(s) to shapes: booleans, offset and Break apart now work on the letters`;
+}
+
+// ---------- ungrouping text ----------
+// A text acts as a group of letters: Ungroup replaces it with one editable path per letter (holes
+// such as the middle of an O stay with their letter; spaces are dropped). Each letter keeps the
+// text's color, layer, height, fill and line, and stays in the text's group if it was in one.
+// The letters are no longer editable as text. One undo step.
+export async function ungroupTextIntoLetters(texts) {
+  const done = [];
+  const skipped = [];
+  const jobs = [];
+  for (const s of texts) {
+    if (tiltOf(s)) { skipped.push(`${s.name} (tilted: stand it upright first)`); continue; }
+    const r = await layout(s.params, { letters: true });
+    if (!r.letters?.length) { skipped.push(`${s.name} (no letters)`); continue; }
+    jobs.push({ s, r });
+  }
+  if (!jobs.length) return skipped.length ? `Nothing to ungroup · skipped ${skipped.join(', ')}` : 'Nothing to ungroup';
+  beginGesture(); // the whole ungroup is one undo step
+  for (const { s: s0, r } of jobs) {
+    const s = getShape(s0.id);
+    if (!s) continue;
+    // The layout is at the font's own size; the shape may have been stretched with the handles.
+    const sx = r.width ? s.width / r.width : 1, sy = r.height ? s.height / r.height : 1;
+    const place = (ring) => ring.map(([x, y]) => toWorld(s, [x * sx, y * sy]));
+    const letters = r.letters.map((l) => {
+      const pieces = l.pieces.map((pc) => ({ outer: place(pc.outer), holes: pc.holes.map(place) }));
+      const shape = copyStyle(s, regionFrom(s, pieces, 'path'));
+      shape.name = `${s.name} "${l.char}"`;
+      shape.groupId = s.groupId || null;
+      shape.restsOn = s.restsOn ?? null;
+      return shape;
+    });
+    replaceShapes([s.id], letters);
+    convertToPath(letters.map((l) => getShape(l.id)).filter(Boolean));
+    done.push({ name: s.name, ids: letters.map((l) => l.id) });
+  }
+  endGesture();
+  setSelection(done.flatMap((d) => d.ids));
+  const count = done.reduce((n, d) => n + d.ids.length, 0);
+  const why = skipped.length ? ` · skipped ${skipped.join(', ')}` : '';
+  return `Ungrouped ${done.map((d) => d.name).join(', ')} into ${count} letter path${count === 1 ? '' : 's'}: each letter can now be moved and node-edited on its own (Ctrl+Z to undo)${why}`;
+}
+
+// Ungroup for the menu, the Layers panel and Ctrl+Shift+G: selected texts split into their
+// letters; otherwise selected groups open up one level.
+export const canUngroup = (shapes) => shapes.some((s) => s.groupId || isText(s));
+const isText = (s) => s.type === 'text' && s.params.pieces?.length;
+
+export async function ungroupSelection() {
+  const texts = selectedShapes().filter(isText);
+  if (texts.length) return ungroupTextIntoLetters(texts);
+  ungroupSelected();
+  return '';
 }
 
 export function focusTextEditor() {

@@ -97,7 +97,7 @@ export function createNodeTool(view) {
     if (!sel) return 'Click a shape to edit its nodes';
     if (sel.type === 'path') {
       const many = contourCount(sel) > 1 ? ' · click an outline or hole to edit its nodes' : '';
-      const snap = appState.snap.enabled ? ' · nodes snap to the grid: hold Alt while dragging, or press # to turn snapping off' : '';
+      const snap = appState.snap.enabled ? ' · nodes snap to the grid: hold Alt while dragging to move freely, or press # to turn snapping off' : ' · hold Alt while dragging to snap nodes to the grid';
       return 'Drag nodes or handles · drag a line to bend it · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many + snap;
     }
     if (sel.type === 'text') return 'Text has no nodes: use Convert to shape in the panel first';

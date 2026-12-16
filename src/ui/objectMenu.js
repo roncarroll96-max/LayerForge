@@ -3,7 +3,7 @@
 import { appState, setState } from '../core/appState.js';
 import {
   selectedShapes, setSelection, withGroups, duplicateSelected, deleteSelected, reorderSelected,
-  groupSelected, ungroupSelected, updateShapes,
+  groupSelected, updateShapes,
 } from '../core/document.js';
 import {
   canConvertToPath, convertToPath, convertSelectedToPath, canSimplify, simplifyShapes, SIMPLIFY_LEVELS,
@@ -14,6 +14,7 @@ import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommand
 import { runBoolean } from './booleanTools.js';
 import { moveShapesToLayer } from '../core/layers.js';
 import { setStatus } from './shell.js';
+import { ungroupSelection, canUngroup } from '../text/textCommands.js';
 
 // options.onRename: shown as "Rename" (the Objects list renames in place); options.heading
 // replaces the menu title (a group's name).
@@ -24,10 +25,25 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
   const editable = one && (one.type === 'path' || canConvertToPath(one));
   const simplifiable = shapes.filter(canSimplify);
   const convertible = shapes.filter((s) => s.type !== 'path' && canConvertToPath(s));
-  const grouped = shapes.some((s) => s.groupId);
+  const grouped = canUngroup(shapes);
+  const hasText = shapes.some((s) => s.type === 'text');
   const groupOfOne = one?.groupId ? withGroups([one.id]) : null;
 
   const items = [{ heading: heading || (one ? one.name : `${shapes.length} shapes`) }];
+  // Group and Ungroup first: they are what a right-click on several shapes is most often for.
+  items.push(
+    {
+      key: 'G', label: 'Group (Ctrl+G)', disabled: shapes.length < 2, run: groupSelected,
+      title: shapes.length < 2 ? 'Select two or more shapes to group them' : 'Group the selected shapes so they select and move together',
+    },
+    {
+      key: 'U', label: hasText ? 'Ungroup into letters (Ctrl+Shift+G)' : 'Ungroup (Ctrl+Shift+G)', disabled: !grouped,
+      run: () => ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true)),
+      title: hasText ? 'Split the text into one editable path per letter (it is no longer editable as text)'
+        : grouped ? 'Take the selected shapes out of their group' : 'None of the selected shapes is in a group',
+    },
+    'sep',
+  );
   items.push({
     key: 'A', label: 'Edit nodes', disabled: !editable,
     title: 'Open this shape in the node tool (shapes that aren\'t paths yet become paths first)',
@@ -99,8 +115,6 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
     'sep',
     { label: 'Raise (Page Up)', run: () => reorderSelected(1) },
     { label: 'Lower (Page Down)', run: () => reorderSelected(-1) },
-    { label: 'Group (Ctrl+G)', disabled: shapes.length < 2, run: groupSelected },
-    { label: 'Ungroup (Ctrl+Shift+G)', disabled: !grouped, run: ungroupSelected },
     { key: 'H', label: 'Hide', run: () => updateShapes(shapes.map((s) => s.id), (s) => { s.visible = false; }) },
   );
   showContextMenu(clientX, clientY, items);

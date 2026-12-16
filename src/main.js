@@ -9,6 +9,8 @@ import { createViewport } from './view3d/viewport.js';
 import { initEdit3d } from './view3d/edit3d.js';
 import { initToolStrip } from './ui/toolStrip.js';
 import { initBooleanTools, initBooleanBar } from './ui/booleanTools.js';
+import { makeMovable } from './ui/movableBar.js';
+import { initNodeBar } from './ui/nodeBar.js';
 import { initPropertiesPanel } from './ui/propertiesPanel.js';
 import { initObjectsPanel } from './ui/objectsPanel.js';
 import { initPanelResize } from './ui/panelResize.js';
@@ -37,6 +39,9 @@ initToolStrip(document.getElementById('toolStrip'), {
   afterTools: (strip) => initBooleanTools(strip, strip.parentElement),
 });
 initBooleanBar(document.getElementById('toolStrip').parentElement, TOOL_INFO);
+makeMovable(document.getElementById('toolStrip'), 'layerforge.toolStripPos', { vertical: true });
+makeMovable(document.querySelector('.boolean-bar'), 'layerforge.booleanBarPos');
+makeMovable(initNodeBar(document.getElementById('toolStrip').parentElement), 'layerforge.nodeBarPos', { vertical: true });
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
 const appEl = document.getElementById('app');
