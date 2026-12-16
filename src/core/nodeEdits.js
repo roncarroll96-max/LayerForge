@@ -13,7 +13,7 @@ import {
   localNodes, smoothNode, splitSegment, deleteNodes, breakAt, closeNodes, segmentPoint, isCurve, moveNodes,
   contourCount, flattenNodes,
 } from './pathNodes.js';
-import { editablePath, applyNodes, editNodes, activeContour, removeNodes } from './nodeCommands.js';
+import { editablePath, applyNodes, editNodes, activeContour, removeNodes, hasOtherNodes, removeNodesOnOutlines } from './nodeCommands.js';
 
 const clone = (n) => ({ p: [...n.p], i: n.i ? [...n.i] : null, o: n.o ? [...n.o] : null, smooth: !!n.smooth });
 const segCount = (nodes, closed) => (closed ? nodes.length : nodes.length - 1);
@@ -284,6 +284,8 @@ export function runNodeAction(action, target, extra = {}) {
     }
     case 'delete': {
       if (isNode) {
+        // Nodes selected on several outlines (a box over a row of letters): delete them all.
+        if (hasOtherNodes(shape) && appState.nodeSelection.includes(target.k)) return removeNodesOnOutlines(shape);
         return removeNodes(shape, targetNodes(target));
       }
       const k = target.k;

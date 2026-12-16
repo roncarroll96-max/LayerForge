@@ -34,6 +34,8 @@ export const appState = {
 
   nodeSelection: [],       // node tool: selected node indices of the selected path
   nodeContour: 0,          // node tool: which outline of the selected path is being edited
+  nodeOthers: {},          // node tool: selected nodes on the other outlines too { outline: [indices] }
+                           // (a drag box over several holes); cleared when nodeSelection changes
   textDefaults: null,      // last used text settings (font, size, spacing, align)
   fontsVersion: 0,         // bumps when more fonts become available
   offset: { distance: 2, corners: 'round' },  // last used Offset settings
@@ -59,6 +61,10 @@ export const appState = {
 const listeners = new Set();
 
 export function setState(patch) {
+  // The extra outlines' node selection belongs with the node selection it was made with.
+  if (('nodeSelection' in patch || 'nodeContour' in patch) && !('nodeOthers' in patch) && Object.keys(appState.nodeOthers).length) {
+    patch = { ...patch, nodeOthers: {} };
+  }
   Object.assign(appState, patch);
   for (const fn of listeners) fn(appState, patch);
 }

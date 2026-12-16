@@ -5,7 +5,7 @@ import { selectedShapes, updateShapes, replaceShapes, newId, nextName, beginGest
 import { localOutline, localPieces, pathPatchFromLocalNodes, pathFromWorldNodes, toWorld } from './geometry.js';
 import {
   localNodes, smoothNode, cornerNode, splitSegment, deleteNodes, closeNodes, shapeToLocalNodes,
-  contourCount, fitClosedRing, localContours, flattenNodes,
+  contourCount, fitClosedRing, localContours, flattenNodes, moveNodes,
 } from './pathNodes.js';
 import { runNodeAction } from './nodeEdits.js';
 
@@ -67,7 +67,56 @@ export function cornerSelectedNodes() {
 export function deleteSelectedNodes() {
   const s = editablePath();
   if (!s || !appState.nodeSelection.length) return 'Select nodes with the node tool first';
+  if (hasOtherNodes(s)) return removeNodesOnOutlines(s);
   return removeNodes(s, appState.nodeSelection);
+}
+
+// ---------- nodes selected on several outlines ----------
+// Selected node indices per outline: { outline: [indices] }, the active one included.
+export function selectedByOutline(shape = editablePath()) {
+  const out = {};
+  if (!shape) return out;
+  const count = contourCount(shape);
+  for (const [c, ks] of Object.entries(appState.nodeOthers || {})) if (+c < count && ks.length) out[+c] = ks;
+  if (appState.nodeSelection.length) out[activeContour(shape)] = appState.nodeSelection;
+  return out;
+}
+
+export const hasOtherNodes = (shape = editablePath()) => Object.keys(selectedByOutline(shape)).length > 1;
+
+// Moves the selected nodes of every outline by local (lx, ly), starting from contours (the
+// outlines' local nodes, as they were when the move began).
+export function moveNodesOnOutlines(shape, contours, lx, ly, options) {
+  const sel = selectedByOutline(shape);
+  const moved = contours.map((list, c) => (sel[c] ? moveNodes(list, sel[c], lx, ly) : list));
+  applyNodes(shape, moved[0], {}, options, moved);
+}
+
+// Deletes the selected nodes of every outline. An outline left with too few nodes goes as a
+// whole (the letters of a cut-out text, say); with no outline left the shape is deleted.
+export function removeNodesOnOutlines(shape) {
+  const sel = selectedByOutline(shape);
+  const min = 3; // several outlines: the shape is closed
+  let gone = 0, removed = 0;
+  const kept = [];
+  localContours(shape).forEach((list, c) => {
+    const ks = sel[c];
+    if (!ks) { kept.push(list); return; }
+    if (list.length - new Set(ks).size < min) { gone++; return; }
+    removed += new Set(ks).size;
+    kept.push(deleteNodes(list, ks));
+  });
+  if (!kept.length) {
+    const name = shape.name;
+    deleteSelected();
+    return `Deleted ${name} (Ctrl+Z to undo)`;
+  }
+  applyNodes(shape, kept[0], {}, undefined, kept);
+  setState({ nodeSelection: [], nodeContour: 0 });
+  const parts = [];
+  if (gone) parts.push(`${gone} whole outline${gone === 1 ? '' : 's'}`);
+  if (removed) parts.push(`${removed} node${removed === 1 ? '' : 's'}`);
+  return `Removed ${parts.join(' and ')} (Ctrl+Z to undo)`;
 }
 
 // Deletes nodes ks of the active outline. When too few would be left for that outline to exist,

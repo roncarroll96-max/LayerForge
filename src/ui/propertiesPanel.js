@@ -45,7 +45,7 @@ export function initPropertiesPanel(body, title) {
     const shapes = selectedShapes();
     const sig = (shapes.map((s) => s.id + s.type + (s.params.closed ? 'c' : '') + s.layerId + (s.ownThickness ?? '') + ':' + (s.lift || 0)
       + (s.noFill ? 'n' : '') + JSON.stringify(s.stroke || '') + JSON.stringify(s.shell || '') + JSON.stringify(s.edge || '') + JSON.stringify([s.form, s.cut, s.revolve, s.sweep, s.tilt])).join('|') || 'none')
-      + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}` : ''}`
+      + `|${appState.tool === 'node' ? `node${appState.nodeSelection.length}c${appState.nodeContour}o${Object.keys(appState.nodeOthers || {}).length}` : ''}`
       + `|${shapes.length === 1 && shapes[0].type === 'path' ? contourCount(shapes[0]) : ''}`
       + `|snap${appState.snap.enabled}|${appState.alignTo}|${appState.keyId}`
       + `|${JSON.stringify(shapes.length ? '' : activeLayer())}|${appState.doc.layers.length}|${appState.doc.faceDown}|${appState.dimOtherLayers}`;
@@ -86,11 +86,17 @@ export function initPropertiesPanel(body, title) {
     input.type = 'number';
     input.step = String(step);
     input.value = fmt(value);
+    // Enter commits and then blurs the field, and the blur fires 'change' too: once a value is
+    // applied it becomes the field's current value, so it is never applied twice. (Applying a
+    // "scale to this width" twice overshot: 139 typed as 160 ended at 184.)
     const commit = () => {
       const v = parseFloat(input.value);
       if (!Number.isFinite(v)) { input.value = fmt(value); return; }
       const clamped = Math.min(max, Math.max(min, v));
-      if (clamped !== value) onCommit(clamped);
+      if (clamped !== value) {
+        value = clamped;
+        onCommit(clamped);
+      }
       input.value = fmt(clamped);
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); input.blur(); } if (e.key === 'Escape') { input.value = fmt(value); input.blur(); } });
@@ -682,14 +688,15 @@ export function initPropertiesPanel(body, title) {
 
   function renderNodes(s) {
     section('Nodes');
-    const n = appState.nodeSelection.length;
+    const otherOutlines = Object.values(appState.nodeOthers || {}).filter((ks) => ks.length);
+    const n = appState.nodeSelection.length + otherOutlines.reduce((t, ks) => t + ks.length, 0);
     if (appState.tool !== 'node') {
       buttonGrid([cmdButton('Edit nodes', 'Switch to the node tool (A) to move points and curve handles', () => { setState({ tool: 'node' }); return ''; })], 1);
       return;
     }
     const info = document.createElement('p');
     info.className = 'hint small';
-    info.textContent = n ? `${n} node${n > 1 ? 's' : ''} selected` : 'Click a node to select it; Shift+click or drag a box for more';
+    info.textContent = n ? `${n} node${n > 1 ? 's' : ''} selected${otherOutlines.length ? ` on ${otherOutlines.length + 1} outlines` : ''}` : 'Click a node to select it; Shift+click or drag a box for more';
     host.appendChild(info);
     const outlines = contourCount(s);
     if (outlines > 1) {
@@ -978,7 +985,7 @@ export function initPropertiesPanel(body, title) {
   subscribe((state, patch) => {
     if ('selection' in patch || 'docVersion' in patch || 'colorsVersion' in patch
       || 'plate' in patch || 'snap' in patch || 'lockProportions' in patch || 'currentFilament' in patch
-      || 'tool' in patch || 'nodeSelection' in patch || 'fontsVersion' in patch || 'alignTo' in patch || 'keyId' in patch
+      || 'tool' in patch || 'nodeSelection' in patch || 'nodeOthers' in patch || 'fontsVersion' in patch || 'alignTo' in patch || 'keyId' in patch
       || 'dimOtherLayers' in patch) {
       if ('selection' in patch || 'lockProportions' in patch || 'fontsVersion' in patch) signature = ''; // force rebuild
       if ('selection' in patch) closeFlyout();

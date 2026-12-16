@@ -42,6 +42,10 @@ initBooleanBar(document.getElementById('toolStrip').parentElement, TOOL_INFO);
 makeMovable(document.getElementById('toolStrip'), 'layerforge.toolStripPos', { vertical: true });
 makeMovable(document.querySelector('.boolean-bar'), 'layerforge.booleanBarPos');
 makeMovable(initNodeBar(document.getElementById('toolStrip').parentElement), 'layerforge.nodeBarPos', { vertical: true });
+// The 3D view's toolbars: view controls, editing tools and Add shapes.
+makeMovable(document.getElementById('viewBar'), 'layerforge.viewBar3dPos');
+makeMovable(document.querySelector('.tool3d-bar'), 'layerforge.toolBar3dPos');
+makeMovable(document.querySelector('.add3d-bar'), 'layerforge.addBar3dPos');
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
 const appEl = document.getElementById('app');

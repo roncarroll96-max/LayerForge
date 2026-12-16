@@ -1,5 +1,5 @@
 // Node tool (A): edit the points and curve handles of the selected path.
-//   drag a node to move it (Shift+click adds to the node selection, drag on empty space box-selects)
+//   drag a node to move it (Shift+click adds to the node selection, drag on empty space box-selects: rightwards takes the outlines it encloses, or else the nodes inside; leftwards also the ends of lines it touches)
 //   drag a handle to bend the curve (smooth nodes keep both handles in line)
 //   drag a line between two nodes to bend it: its end nodes get curve handles
 //   double-click the outline to add a node, double-click a node to switch corner / smooth
@@ -17,12 +17,13 @@ import { setSelection, beginGesture, endGesture } from '../core/document.js';
 import { toWorld, toLocal, hitTest, shapesBBox, DEG } from '../core/geometry.js';
 import { setStatus } from '../ui/shell.js';
 import { isShown, isLocked } from '../core/layers.js';
-import { closeNodes, localNodes, flattenNodes, nearestOnPath, moveNodes, moveHandle, segmentPoint, isCurve, contourCount } from '../core/pathNodes.js';
+import { closeNodes, localNodes, localContours, flattenNodes, nearestOnPath, moveNodes, moveHandle, segmentPoint, isCurve, contourCount } from '../core/pathNodes.js';
 import { NODE_ACTIONS, runNodeAction, actionsFor } from '../core/nodeEdits.js';
 import { showContextMenu } from '../ui/contextMenu.js';
 import {
   editablePath, applyNodes, splitAt, toggleNodeType, deleteSelectedNodes, canConvertToPath,
   activeContour, editNodes, convertToPath, deleteActiveContour, joinLineEnds,
+  selectedByOutline, hasOtherNodes, moveNodesOnOutlines,
 } from '../core/nodeCommands.js';
 
 const ACCENT = '#f08a24';
@@ -35,6 +36,19 @@ const JOIN_COLOR = '#3ddc84';
 // Bends segment k (node k to node k2) so the point at t on it moves by delta (local mm). Its end
 // nodes get handles if they had none; the end nearer the grab takes more of the change, so the
 // curve feels pinned at the far end. Smooth nodes keep their other handle in line.
+// Does the straight piece a-b touch the box (inside it or crossing one of its sides)?
+function segmentTouchesBox(a, b, box) {
+  // Liang-Barsky clipping: some part of the piece survives clipping to the box.
+  let t0 = 0, t1 = 1;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  for (const [p, q] of [[-dx, a[0] - box.minX], [dx, box.maxX - a[0]], [-dy, a[1] - box.minY], [dy, box.maxY - a[1]]]) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return true;
+}
+
 function bendSegment(nodes, k, k2, t, delta) {
   const a = nodes[k], b = nodes[k2];
   const third = (f) => [a.p[0] + (b.p[0] - a.p[0]) * f, a.p[1] + (b.p[1] - a.p[1]) * f];
@@ -67,7 +81,7 @@ export function createNodeTool(view) {
       }
       if (state.tool === 'node') view.setHint(hint());
     }
-    if ('nodeSelection' in patch || 'docVersion' in patch) view.requestRender();
+    if ('nodeSelection' in patch || 'nodeOthers' in patch || 'docVersion' in patch) view.requestRender();
     if ('snap' in patch && state.tool === 'node') view.setHint(hint());
   });
 
@@ -98,7 +112,7 @@ export function createNodeTool(view) {
     if (sel.type === 'path') {
       const many = contourCount(sel) > 1 ? ' · click an outline or hole to edit its nodes' : '';
       const snap = appState.snap.enabled ? ' · nodes snap to the grid: hold Alt while dragging to move freely, or press # to turn snapping off' : ' · hold Alt while dragging to snap nodes to the grid';
-      return 'Drag nodes or handles · drag a line to bend it · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many + snap;
+      return 'Drag nodes or handles · drag a line to bend it · drag a box right for the outlines it encloses (or the nodes inside), left for everything it touches · double-click the outline to add a node · point at a node or line and press S L C D I M B T E A, or right-click it for the menu' + many + snap;
     }
     if (sel.type === 'text') return 'Text has no nodes: use Convert to shape in the panel first';
     if (sel.type === 'mesh') return 'Imported 3D models have no nodes';
@@ -139,6 +153,13 @@ export function createNodeTool(view) {
         drag = { kind: 'handle', shape: structuredClone(shape), nodes: editNodes(shape), k: hit.k, which: hit.which };
         return;
       }
+      // A node already selected on another outline: make its outline the active one, keeping
+      // everything selected (so it can drag them all).
+      if (hit?.kind === 'node' && !e.shiftKey && hit.c !== activeContour(shape) && appState.nodeOthers[hit.c]?.includes(hit.k)) {
+        const all = selectedByOutline(shape);
+        const others = Object.fromEntries(Object.entries(all).filter(([c]) => +c !== hit.c));
+        setState({ nodeContour: hit.c, nodeSelection: all[hit.c], nodeOthers: others });
+      }
       if (hit) setActive(hit.c);
       if (hit?.kind === 'node') {
         const sel = appState.nodeSelection;
@@ -148,6 +169,7 @@ export function createNodeTool(view) {
         const nodes = editNodes(shape);
         // The grabbed node snaps to the grid; the other selected nodes keep their distance to it.
         drag = { kind: 'nodes', shape: structuredClone(shape), nodes, start: world, grab: toWorld(shape, nodes[hit.k].p) };
+        if (hasOtherNodes(shape)) drag.contours = localContours(shape); // nodes on several outlines move together
         // One end of an open line, dragged alone, can be dropped on its other end (closing it) or
         // on an end of another open line (joining the two).
         drag.targets = [];
@@ -199,7 +221,7 @@ export function createNodeTool(view) {
       view.setHint(hint());
       return;
     }
-    if (shape) drag = { kind: 'marquee', a: world, b: world, base: e.shiftKey ? [...appState.nodeSelection] : [] };
+    if (shape) drag = { kind: 'marquee', a: world, b: world, base: e.shiftKey ? selectedByOutline(shape) : null };
     else setSelection([]);
     view.setHint(hint());
   }
@@ -246,7 +268,8 @@ export function createNodeTool(view) {
       }
       const target = drag.joining ? drag.joining.at : view.snapPoint(free, e);
       const [lx, ly] = toLocalDelta(drag.shape, target[0] - drag.grab[0], target[1] - drag.grab[1]);
-      applyNodes(drag.shape, moveNodes(drag.nodes, appState.nodeSelection, lx, ly));
+      if (drag.contours) moveNodesOnOutlines(drag.shape, drag.contours, lx, ly);
+      else applyNodes(drag.shape, moveNodes(drag.nodes, appState.nodeSelection, lx, ly));
     } else if (drag.kind === 'bend') {
       if (drag.pending) {
         const [sx, sy] = view.toScreen(world);
@@ -291,18 +314,55 @@ export function createNodeTool(view) {
       if (shape) {
         const minX = Math.min(drag.a[0], drag.b[0]), maxX = Math.max(drag.a[0], drag.b[0]);
         const minY = Math.min(drag.a[1], drag.b[1]), maxY = Math.max(drag.a[1], drag.b[1]);
-        const inBox = (c) => localNodes(shape, c).map((n, k) => [toWorld(shape, n.p), k])
-          .filter(([[x, y]]) => x >= minX && x <= maxX && y >= minY && y <= maxY).map(([, k]) => k);
-        // One outline at a time: the one with the most nodes in the box (the active one on a tie).
+        // Like selecting objects: dragging right takes the nodes inside the box; dragging left
+        // (crossing) also takes both end nodes of every line or curve the box touches.
+        const crossing = drag.b[0] < drag.a[0];
+        const box = { minX, minY, maxX, maxY };
+        const inside = ([x, y]) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+        const inBox = (c) => {
+          const nodes = localNodes(shape, c);
+          const hits = nodes.map((n, k) => [toWorld(shape, n.p), k]).filter(([p]) => inside(p)).map(([, k]) => k);
+          if (!crossing || nodes.length < 2) return hits;
+          const found = new Set(hits);
+          const count = shape.params.closed ? nodes.length : nodes.length - 1;
+          for (let k = 0; k < count; k++) {
+            const k2 = (k + 1) % nodes.length;
+            if (found.has(k) && found.has(k2)) continue;
+            const steps = isCurve(nodes[k], nodes[k2]) ? 32 : 1;
+            let prev = toWorld(shape, nodes[k].p);
+            for (let i = 1; i <= steps; i++) {
+              const cur = toWorld(shape, segmentPoint(nodes, k, i / steps));
+              if (segmentTouchesBox(prev, cur, box)) { found.add(k); found.add(k2); break; }
+              prev = cur;
+            }
+          }
+          return [...found];
+        };
+        // Every outline the box reaches (a row of letters, say). The one with the most nodes in
+        // the box becomes the active outline (the active one on a tie); the rest are selected too.
+        // Dragging right, like enclosing objects: when the box holds whole outlines (the letters
+        // cut into a ring, say), it takes just those, not the nodes of the outlines it only cuts
+        // through. With no whole outline inside, it takes the nodes inside.
         const active = activeContour(shape);
-        let best = { c: active, hits: inBox(active) };
-        for (let c = 0; c < contourCount(shape); c++) {
-          const hits = inBox(c);
-          if (hits.length > best.hits.length) best = { c, hits };
+        const picked = drag.base ? { ...drag.base } : {};
+        const hitsBy = Array.from({ length: contourCount(shape) }, (_, c) => inBox(c));
+        const whole = crossing ? [] : hitsBy.map((h, c) => (h.length && h.length === localNodes(shape, c).length ? c : -1)).filter((c) => c >= 0);
+        for (let c = 0; c < hitsBy.length; c++) {
+          const hits = hitsBy[c];
+          if (!hits.length || (whole.length && !whole.includes(c))) continue;
+          picked[c] = [...new Set([...(picked[c] || []), ...hits])].sort((a, b) => a - b);
         }
-        const base = best.c === active ? drag.base : [];
-        setActive(best.c);
-        setNodeSel([...base, ...best.hits]);
+        const cs = Object.keys(picked).map(Number);
+        if (!cs.length) { setNodeSel([]); }
+        else {
+          const main = cs.reduce((m, c) => (picked[c].length > picked[m].length || (picked[c].length === picked[m].length && c === active) ? c : m), cs[0]);
+          const others = Object.fromEntries(cs.filter((c) => c !== main).map((c) => [c, picked[c]]));
+          setState({ nodeContour: main, nodeSelection: picked[main], nodeOthers: others });
+          if (cs.length > 1) {
+            const n = cs.reduce((t, c) => t + picked[c].length, 0);
+            setStatus(`${n} nodes selected on ${cs.length} outlines · Delete removes them (outlines left with too few nodes go as a whole) · drag one to move them all`);
+          }
+        }
       }
     }
     if (drag && drag.kind !== 'marquee' && !drag.pending) endGesture();
@@ -337,7 +397,8 @@ export function createNodeTool(view) {
     const arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
     if (arrows[e.key]) {
       const [lx, ly] = toLocalDelta(shape, ...arrows[e.key]);
-      applyNodes(shape, moveNodes(editNodes(shape), appState.nodeSelection, lx, ly), {}, { coalesce: 'node-nudge' });
+      if (hasOtherNodes(shape)) moveNodesOnOutlines(shape, localContours(shape), lx, ly, { coalesce: 'node-nudge' });
+      else applyNodes(shape, moveNodes(editNodes(shape), appState.nodeSelection, lx, ly), {}, { coalesce: 'node-nudge' });
       return true;
     }
     return false;
@@ -407,8 +468,9 @@ export function createNodeTool(view) {
         ctx.strokeStyle = 'rgba(240,138,36,0.55)';
         ctx.lineWidth = 1;
         strokeWorld(ctx, flattenNodes(list, true).map(w), true);
-        ctx.fillStyle = '#15171c';
-        for (const n of list) {
+        const picked = new Set(appState.nodeOthers?.[c] || []);
+        for (const [k, n] of list.entries()) {
+          ctx.fillStyle = picked.has(k) ? ACCENT : '#15171c';
           const [x, y] = view.toScreen(w(n.p));
           ctx.beginPath();
           if (n.smooth) ctx.arc(x, y, 3, 0, Math.PI * 2); else ctx.rect(x - 2.5, y - 2.5, 5, 5);
@@ -498,10 +560,13 @@ export function createNodeTool(view) {
       ctx.restore();
     }
     if (drag?.kind === 'marquee') {
+      // Same look as selecting objects. Red, solid: nodes inside (dragging right). Green, dashed:
+      // crossing (dragging left), also the ends of lines the box touches.
       const [ax, ay] = view.toScreen(drag.a), [bx, by] = view.toScreen(drag.b);
-      ctx.fillStyle = 'rgba(240,138,36,0.08)';
-      ctx.strokeStyle = ACCENT;
-      ctx.setLineDash([4, 3]);
+      const crossing = drag.b[0] < drag.a[0];
+      ctx.fillStyle = crossing ? 'rgba(76,195,138,0.10)' : 'rgba(239,91,91,0.10)';
+      ctx.strokeStyle = crossing ? '#4cc38a' : '#ef5b5b';
+      ctx.setLineDash(crossing ? [5, 4] : []);
       ctx.fillRect(ax, ay, bx - ax, by - ay);
       ctx.strokeRect(ax, ay, bx - ax, by - ay);
       ctx.setLineDash([]);
