@@ -11,7 +11,8 @@ const ICONS = {
   star: '<path d="M12 3.5l2.5 5.6 6 .6-4.5 4 1.3 6-5.3-3.1-5.3 3.1 1.3-6-4.5-4 6-.6z"/>',
   line: '<path d="M4 19l5-9 6 5 5-10"/><circle cx="4" cy="19" r="1.4"/><circle cx="9" cy="10" r="1.4"/><circle cx="15" cy="15" r="1.4"/><circle cx="20" cy="5" r="1.4"/>',
   pencil: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
-  pen: '<path d="M4 18l5-11 6 4 5-6"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="7" r="1.6"/><circle cx="15" cy="11" r="1.6"/><circle cx="20" cy="5" r="1.6"/>',
+  // A fountain-pen nib, tip at bottom-left, so it does not read as the Line tool's polyline.
+  pen: '<g transform="rotate(45 12 12)"><path d="M12 21 7.5 12.5Q7.5 9.5 9 7.5h6q1.5 2 1.5 5z"/><path d="M12 21v-6.5"/><circle cx="12" cy="12.5" r="1.3"/><rect x="8.5" y="3.5" width="7" height="2.5" rx=".5"/></g>',
   node: '<path d="M5 18C7 8 17 16 19 6"/><rect x="3" y="16" width="4" height="4"/><rect x="17" y="4" width="4" height="4"/><path d="M11.5 11.5l5.5 1.5"/><circle cx="17" cy="13" r="1.4"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
