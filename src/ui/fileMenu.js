@@ -4,6 +4,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { newDocument, replaceDocument } from '../core/document.js';
 import { serializeProject, parseProject } from '../io/projectFile.js';
 import { createLogger } from '../core/log.js';
+import { exportSVG } from './exportFlow.js';
 
 const log = createLogger('file');
 const PICKER_TYPES = [{ description: 'LayerForge project', accept: { 'application/json': ['.lfp'] } }];
@@ -145,6 +146,7 @@ export function initFileMenu({ setStatus, onImport, onTemplates, onTour }) {
   const commands = {
     new: doNew, open: doOpen, save: doSave, saveAs: doSaveAs, import: () => onImport?.(),
     template: () => onTemplates?.(confirmDiscard), tour: () => onTour?.(),
+    exportSvg: () => exportSVG({ setStatus }).catch((err) => fail('Could not export the SVG', err)),
   };
   return commands;
 }

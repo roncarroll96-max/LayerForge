@@ -78,12 +78,17 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
   // the panel); a single item aligns to the build plate.
   const unitCount = selectionUnits().length;
   const toName = unitCount === 1 ? 'build plate' : { selection: 'selection', key: 'key object', plate: 'build plate' }[appState.alignTo];
-  items.push('sep', { heading: `Align to ${toName}` });
-  for (const [edge, keys] of [['left', 'Alt+Left'], ['hcenter', 'Alt+PgDn'], ['right', 'Alt+Right'], ['top', 'Alt+Up'],
-    ['vcenter', 'Alt+PgUp'], ['bottom', 'Alt+Down'], ['centers', 'Alt+Home']]) {
-    items.push({ label: `${ALIGN_EDGES[edge].replace('Align ', '').replace(/^./, (c) => c.toUpperCase())} (${keys})`, run: () => setStatus(alignSelected(edge)) });
+  items.push('sep', { heading: 'Alignment' });
+  for (const [edge, keys, ic] of [['left', 'Alt+Left', 'alignLeft'], ['hcenter', 'Alt+PgDn', 'alignHCenter'], ['right', 'Alt+Right', 'alignRight'],
+    ['top', 'Alt+Up', 'alignTop'], ['vcenter', 'Alt+PgUp', 'alignVCenter'], ['bottom', 'Alt+Down', 'alignBottom'], ['centers', 'Alt+Home', 'alignCenters']]) {
+    items.push({
+      icon: ic,
+      label: `${ALIGN_EDGES[edge].replace('Align ', '').replace(/^./, (c) => c.toUpperCase())} (${keys})`,
+      title: `${ALIGN_EDGES[edge]}, lined up to the ${toName}`,
+      run: () => setStatus(alignSelected(edge)),
+    });
   }
-  items.push({ label: 'Center on plate (Shift+Home)', title: 'Move the whole selection to the middle of the build plate, keeping the spacing', run: () => setStatus(centerOnPlate()) });
+  items.push({ icon: 'centerPlate', label: 'Center on plate (Shift+Home)', title: 'Move the whole selection to the middle of the build plate, keeping the spacing', run: () => setStatus(centerOnPlate()) });
   // Boolean tools, for two or more shapes.
   if (shapes.length >= 2) {
     const units = booleanUnits();

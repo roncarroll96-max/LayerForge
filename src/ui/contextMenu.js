@@ -1,5 +1,8 @@
-// A small right-click menu. items: [{ label, key, title, disabled, run } | 'sep' | { heading }].
-// It closes when an item is chosen, on Escape, on a click elsewhere, on scroll or on resize.
+// A small right-click menu. items: [{ label, key, icon, title, disabled, run } | 'sep' | { heading }]
+// (icon: a name from icons.js). It closes when an item is chosen, on Escape, on a click elsewhere,
+// on scroll or on resize.
+import { icon } from './icons.js';
+
 let open = null;
 
 export function closeContextMenu() {
@@ -50,7 +53,8 @@ export function showContextMenu(clientX, clientY, items) {
     if (it.key) b.dataset.key = it.key;
     const k = document.createElement('span');
     k.className = 'cm-key';
-    k.textContent = it.key || '';
+    // An item with an icon shows it where the shortcut letter would go.
+    if (it.icon) { k.classList.add('cm-icon'); k.innerHTML = icon(it.icon); } else k.textContent = it.key || '';
     const l = document.createElement('span');
     l.textContent = it.label;
     b.append(k, l);

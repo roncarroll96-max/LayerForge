@@ -1,9 +1,10 @@
-// Export 3MF: build at export quality, warn about problems (export is still allowed), save.
+// Export 3MF (and SVG, below). 3MF: build at export quality, warn about problems (export is still allowed), save.
 import { appState } from '../core/appState.js';
 import { findColor } from '../core/colors.js';
 import { modelShapes } from '../cad/modelBuilder.js';
 import { cad } from '../cad/cadClient.js';
 import { build3MF } from '../io/threeMF.js';
+import { buildSVG, svgShapes } from '../io/svgExport.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('export');
@@ -97,4 +98,43 @@ export async function export3MF({ setStatus }) {
   setStatus(`Exported ${savedName} · ${named.length} filament color(s) · ${result.stats.triangles.toLocaleString()} triangles · ${secs} s${flip}${left}`);
   log.info(`exported ${savedName}`, result.stats);
   return { bytes, parts: named, stats: result.stats };
+}
+
+// Export SVG: the design seen from above, in mm (see io/svgExport.js). Hidden shapes and layers,
+// cutters and guides are left out.
+export async function exportSVG({ setStatus }) {
+  const text = buildSVG();
+  if (!text) {
+    alert('There is nothing to export yet: draw a shape, or show hidden shapes and layers.');
+    return;
+  }
+  const fileName = `${appState.doc.name || 'Untitled'}.svg`;
+  let savedName = fileName;
+  try {
+    if (canPick) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{ description: 'SVG image', accept: { 'image/svg+xml': ['.svg'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(text);
+      await w.close();
+      savedName = handle.name;
+    } else {
+      const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: fileName });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    log.error(err);
+    setStatus(`Could not save the SVG: ${err.message}`, true);
+    return;
+  }
+  const count = svgShapes().length;
+  setStatus(`Exported ${savedName} · ${count} shape(s), actual size in mm`);
+  log.info(`exported ${savedName}`);
 }

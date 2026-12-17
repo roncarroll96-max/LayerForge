@@ -42,13 +42,14 @@ const DEFAULT_SIZE = 20; // mm, used when you click without dragging
 // to fit it between the resize handles.
 const HAND_PX = 13;          // radius of its round badge
 const HAND_MIN_BOX_PX = 56;  // the box must be at least this wide and tall on screen
+const CENTERED_COLOR = '#4cc38a'; // the hand turns green when centred on another shape
 // A simple open hand, drawn with lines in a 24×24 box.
 const HAND_ICON = new Path2D('M8.5 12.5V7a1.2 1.2 0 0 1 2.4 0v4.5M10.9 11V5.5a1.2 1.2 0 0 1 2.4 0V11'
   + 'M13.3 11V6.2a1.2 1.2 0 0 1 2.4 0v5M15.7 11.5V8.6a1.2 1.2 0 0 1 2.4 0v5.6c0 3.4-2.4 5.8-5.8 5.8h-.9'
   + 'c-2.2 0-3.5-.9-4.7-2.6l-2.4-3.6a1.2 1.2 0 0 1 2-1.4l1.7 2.1');
 
 export const TOOL_INFO = {
-  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move (or the hand in the middle) · pink guides show what lines up (let go while one shows to land exactly on it) · hold Alt to snap to the grid · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
+  select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move (or the hand in the middle) · pink guides show what lines up (let go while one shows to land exactly on it) · the hand turns green when centered on another shape · hold Alt to snap to the grid · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
   node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
   rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
   rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
@@ -289,6 +290,36 @@ export function createTools(view) {
       }
     }
     return best;
+  }
+
+  // Centered on another shape: the shape (not the plate) whose box centre matches the selection's
+  // on both axes. While moving, from the guides showing now (letting go lands exactly on them);
+  // otherwise, only when the centres match exactly. Null when not centered.
+  const CENTER_TOL = 1e-3; // mm
+  let centeredMemo = { key: '', hit: false };
+  function centeredHit() {
+    if (drag?.kind === 'move' && drag.started) {
+      const gs = drag.guides || [];
+      return gs.some((gx) => gx.axis === 'x' && gx.mine === 'center' && gx.theirs === 'center' && !gx.target.plate
+        && gs.some((gy) => gy.axis === 'y' && gy.mine === 'middle' && gy.theirs === 'middle' && gy.target === gx.target));
+    }
+    if (drag) return false;
+    const key = `${appState.docVersion}|${appState.selection.join(',')}`;
+    if (centeredMemo.key === key) return centeredMemo.hit;
+    let hit = false;
+    const sel = selectedShapes();
+    const box = shapesBBox(sel);
+    if (box) {
+      const ids = new Set(sel.map((s) => s.id));
+      const cx = (box.minX + box.maxX) / 2, cy = (box.minY + box.maxY) / 2;
+      hit = appState.doc.shapes.some((s) => {
+        if (ids.has(s.id) || !isShown(s)) return false;
+        const b = shapesBBox([s]);
+        return b && Math.abs((b.minX + b.maxX) / 2 - cx) < CENTER_TOL && Math.abs((b.minY + b.maxY) / 2 - cy) < CENTER_TOL;
+      });
+    }
+    centeredMemo = { key, hit };
+    return hit;
   }
 
   // Every guide on one axis for a move of (dx, dy): lines where the moved box lines up (within
@@ -895,14 +926,16 @@ export function createTools(view) {
     ctx.restore();
   }
 
-  // The grab hand: a dark round badge with an orange hand (filled orange while dragging).
-  function drawHand(ctx, [x, y], active) {
+  // The grab hand: a dark round badge with an orange hand (filled orange while dragging). Green
+  // instead when the selection's centre sits on another shape's centre.
+  function drawHand(ctx, [x, y], active, centered) {
+    const color = centered ? CENTERED_COLOR : ACCENT;
     ctx.save();
     ctx.beginPath(); ctx.arc(x, y, HAND_PX, 0, Math.PI * 2);
-    ctx.fillStyle = active ? ACCENT : 'rgba(21,23,28,0.85)';
+    ctx.fillStyle = active ? color : 'rgba(21,23,28,0.85)';
     ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = ACCENT;
+    ctx.lineWidth = centered ? 2.5 : 1.5;
+    ctx.strokeStyle = color;
     ctx.stroke();
     const k = (HAND_PX * 1.45) / 24; // the 24-unit icon fills most of the badge
     ctx.translate(x - 12 * k, y - 12.6 * k);
@@ -910,7 +943,7 @@ export function createTools(view) {
     ctx.lineWidth = 1.7;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = active ? '#15171c' : ACCENT;
+    ctx.strokeStyle = active ? '#15171c' : color;
     ctx.stroke(HAND_ICON);
     ctx.restore();
   }
@@ -942,7 +975,7 @@ export function createTools(view) {
         const [rx, ry] = view.toScreen(f.rot);
         ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2);
         ctx.fillStyle = ACCENT; ctx.fill();
-        if (f.hand) drawHand(ctx, view.toScreen(f.center), drag?.viaHand);
+        if (f.hand) drawHand(ctx, view.toScreen(f.center), drag?.viaHand, centeredHit());
       }
       // The key object, when the others line up to it: a solid box marked KEY.
       if (appState.alignTo === 'key' && appState.keyId && appState.selection.includes(appState.keyId)) {

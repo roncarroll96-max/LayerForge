@@ -728,7 +728,7 @@ export function initPropertiesPanel(body, title) {
   // ---------- align ----------
   function renderAlign(shapes) {
     const units = new Set(shapes.map((s) => topGroupId(s) || s.id)).size;
-    section(units === 1 ? 'Align to build plate' : 'Align');
+    section('Alignment');
     const r = document.createElement('div');
     r.className = 'icon-row';
     const a = (name, edge, keys) => iconButton(name, `${ALIGN_EDGES[edge]} (${keys})`, () => alignSelected(edge));

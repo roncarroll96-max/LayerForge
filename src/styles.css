@@ -451,6 +451,8 @@ body.drop-hot::after {
 .cm-item:disabled { color: var(--text-dim); opacity: 0.55; cursor: default; }
 .cm-key { width: 14px; font-weight: 700; color: var(--accent); text-align: center; }
 .cm-item:disabled .cm-key { color: inherit; }
+.cm-key.cm-icon { width: 16px; display: inline-flex; color: var(--text); }
+.cm-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .cm-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 
 /* ---------- Boolean tools ---------- */

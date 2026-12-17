@@ -11,6 +11,8 @@ const PATHS = {
   alignTop: '<path d="M1.5 2h13"/><rect x="3.5" y="4" width="3" height="9" rx=".5"/><rect x="9.5" y="4" width="3" height="5.5" rx=".5"/>',
   alignVCenter: '<path d="M1.5 8h13"/><rect x="3.5" y="3" width="3" height="10" rx=".5"/><rect x="9.5" y="5" width="3" height="6" rx=".5"/>',
   alignBottom: '<path d="M1.5 14h13"/><rect x="3.5" y="3" width="3" height="9" rx=".5"/><rect x="9.5" y="6.5" width="3" height="5.5" rx=".5"/>',
+  alignCenters: '<path d="M8 1.5v13M1.5 8h13" stroke-dasharray="1.4 1.6"/><rect x="3" y="3" width="10" height="10" rx=".5"/><rect x="5.5" y="5.5" width="5" height="5" rx=".5"/>',
+  centerPlate: '<rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke-dasharray="1.4 1.6"/><rect x="5.5" y="5.5" width="5" height="5" rx=".5"/><path d="M8 2.5v1.5M8 12v1.5M2.5 8H4M12 8h1.5"/>',
   more: '<circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/>',
   chevron: '<path d="M4.5 6.5 8 10l3.5-3.5"/>',
 };
