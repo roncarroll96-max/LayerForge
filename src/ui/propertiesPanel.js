@@ -14,8 +14,8 @@ import { PALETTES } from '../core/palettes.js';
 import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE, formOf, isCutter, revolveOf, sweepOf, tiltOf } from '../core/geometry.js';
 import { icon } from './icons.js';
 import {
-  combineSelected, breakApartSelected,
-  canBreakApart, canSeparateHoles, separateHolesSelected, offsetSelected, alignSelected, centerOnPlate, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
+  combineSelected, breakApartSelected, separatePiecesSelected,
+  canBreakApart, canSeparatePieces, offsetSelected, alignSelected, centerOnPlate, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
   flipSelected,
 } from '../core/shapeCommands.js';
 import { CIRCLE_LEVELS } from '../core/circles.js';
@@ -670,7 +670,7 @@ export function initPropertiesPanel(body, title) {
         ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true));
         return '';
       }),
-      cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Break apart work on the letters. The text is no longer editable.', convertSelectedTextToShape),
+      cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Separate pieces work on the letters. The text is no longer editable.', convertSelectedTextToShape),
     ], 2);
   }
 
@@ -775,10 +775,10 @@ export function initPropertiesPanel(body, title) {
     const btns = [];
     if (shapes.length >= 2 && !mesh) {
       btns.push(flyoutButton('Boolean…', 'Union, Subtract, Intersection, Weld or the Boolean Assistant', 'boolean', booleanFlyout));
-      btns.push(cmdButton('Combine', 'Join the selected shapes into one shape without merging them: each keeps its own outline and holes (Ctrl+K). Break apart splits them again.', combineSelected));
+      btns.push(cmdButton('Combine', 'Join the selected shapes into one shape without merging them: each keeps its own outline and holes (Ctrl+K). Separate pieces splits them again.', combineSelected));
     }
-    if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Split the shape so each separate solid piece becomes its own shape (Ctrl+Shift+K). Holes stay cut into the piece they belong to; use Separate holes to turn them into shapes.', breakApartSelected));
-    if (canSeparateHoles(shapes)) btns.push(cmdButton('Separate holes', 'Turn every hole into a solid shape of its own and fill in the shape it was cut from. The new shapes lie on top in the same color, and are selected so you can move, recolor or delete them.', separateHolesSelected));
+    if (canBreakApart(shapes)) btns.push(cmdButton('Break Apart', 'Make every outline a solid shape of its own, holes included (Ctrl+Shift+K). The shape a hole was cut from is filled in, and the former holes lie on top in the same color, selected so you can move, recolor or delete them. To keep holes cut out, use Separate pieces.', breakApartSelected));
+    if (canSeparatePieces(shapes)) btns.push(cmdButton('Separate pieces', 'Make each separate solid piece its own shape, with its holes still cut out, e.g. the letters of converted text', separatePiecesSelected));
     if (!mesh) btns.push(flyoutButton('Offset Path…', 'Grow or shrink the outline, as a copy or the shape itself', 'offset', offsetFlyout));
     const simplifiable = shapes.filter(canSimplify);
     if (simplifiable.length) btns.push(flyoutButton('Simplify…', 'Redraw with fewer nodes', 'simplify', () => simplifyFlyout(simplifiable)));
@@ -792,7 +792,7 @@ export function initPropertiesPanel(body, title) {
     if (shapes.length === 2 && shapes.every((x) => x.type === 'path' && !x.params.closed)) {
       btns.push(cmdButton('Join lines', 'Join the two lines into one at their nearest ends', joinSelectedLines));
     }
-    if (one?.type === 'text') btns.push(cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Break apart work on the letters. The text is no longer editable.', convertSelectedTextToShape));
+    if (one?.type === 'text') btns.push(cmdButton('Convert to shape', 'Turn the text into a plain shape, so booleans, offset and Separate pieces work on the letters. The text is no longer editable.', convertSelectedTextToShape));
     btns.push(
       cmdButton('Bring to Front', 'Put the selection on top of everything else in the stack', () => { reorderSelected('top'); return ''; }),
       cmdButton('Send to Back', 'Put the selection under everything else in the stack', () => { reorderSelected('bottom'); return ''; }),

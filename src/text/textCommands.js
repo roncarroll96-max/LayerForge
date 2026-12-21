@@ -119,7 +119,7 @@ export function convertSelectedTextToShape() {
     s.type = 'region';
     s.params = { pieces: s.params.pieces };
   });
-  return `Converted ${texts.length} text(s) to shapes: booleans, offset and Break apart now work on the letters`;
+  return `Converted ${texts.length} text(s) to shapes: booleans, offset and Separate pieces now work on the letters`;
 }
 
 // ---------- ungrouping text ----------

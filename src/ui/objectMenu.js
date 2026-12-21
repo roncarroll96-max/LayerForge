@@ -8,7 +8,7 @@ import {
 import {
   canConvertToPath, convertToPath, convertSelectedToPath, canSimplify, simplifyShapes, SIMPLIFY_LEVELS,
 } from '../core/nodeCommands.js';
-import { selectionUnits, alignSelected, centerOnPlate, ALIGN_EDGES, canSeparateHoles, separateHolesSelected } from '../core/shapeCommands.js';
+import { selectionUnits, alignSelected, centerOnPlate, ALIGN_EDGES, canBreakApart, breakApartSelected } from '../core/shapeCommands.js';
 import { showContextMenu } from './contextMenu.js';
 import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommands.js';
 import { runBoolean } from './booleanTools.js';
@@ -75,9 +75,9 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
     run: () => setStatus(convertSelectedToPath()),
   });
   items.push({
-    label: 'Separate holes', disabled: !canSeparateHoles(shapes),
-    title: 'Turn every hole into a solid shape of its own and fill in the shape it was cut from',
-    run: () => setStatus(separateHolesSelected()),
+    label: 'Break Apart (Ctrl+Shift+K)', disabled: !canBreakApart(shapes),
+    title: 'Make every outline a solid shape of its own, holes included; the shape a hole was cut from is filled in',
+    run: () => setStatus(breakApartSelected()),
   });
   // Align: two or more items line up (to the selection, the key object or the plate, as set in
   // the panel); a single item aligns to the build plate.

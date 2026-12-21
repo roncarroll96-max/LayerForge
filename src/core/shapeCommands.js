@@ -42,7 +42,7 @@ export function regionFrom(base, pieces, nameKind) {
 const MESH_MSG = 'Imported models (STL/3MF) can\'t be combined or offset yet';
 const hasMesh = (shapes) => shapes.some((s) => s.type === 'mesh');
 
-// Combine: one shape whose pieces keep their own outlines (break apart gets them back).
+// Combine: one shape whose pieces keep their own outlines (separate pieces gets them back).
 export function combineSelected() {
   const shapes = inStackOrder();
   if (shapes.length < 2) return 'Select two or more shapes first';
@@ -54,13 +54,13 @@ export function combineSelected() {
   return `${result.name}: ${pieces.length} pieces in one shape`;
 }
 
-// Break apart: every piece of the selected shapes becomes its own shape (holes stay with
+// Separate pieces: every piece of the selected shapes becomes its own shape (holes stay with
 // the piece they belong to).
-export function breakApartSelected() {
+export function separatePiecesSelected() {
   const shapes = inStackOrder().filter((s) => s.type === 'region' && s.params.pieces.length > 1);
   if (!shapes.length) return 'Select a shape with more than one piece';
   const made = [];
-  beginGesture(); // all shapes break apart in one undo step
+  beginGesture(); // one undo step for all shapes
   for (const s of shapes) {
     const pieces = outlinePieces(s);
     const parts = pieces.map((pc, i) => copyStyle(s, { ...regionFrom(s, [pc], 'region'), name: `${s.name} ${i + 1}` }));
@@ -69,16 +69,16 @@ export function breakApartSelected() {
   }
   endGesture();
   setSelection(made.map((p) => p.id));
-  return `Broke apart into ${made.length} shapes`;
+  return `Separated into ${made.length} shapes, holes kept (Ctrl+Z to undo)`;
 }
 
-// Separate holes: every outline of the shape becomes a solid shape of its own, so a square with
+// Break Apart: every outline of the shape, holes included, becomes a solid shape of its own, so a square with
 // four holes becomes a solid square with four solid shapes lying on it. Paths keep their nodes and
 // curves. Tilted, revolved and swept shapes are left alone.
-const hasHoles = (s) => {
+const hasOutlines = (s) => {
   if (tiltOf(s) || revolveOf(s) || sweepOf(s)) return false;
-  if (s.type === 'region') return s.params.pieces.some((pc) => pc.holes?.length);
-  return s.type === 'path' && isClosed(s) && !!s.params.more?.length && pathOutlines(s).some((o) => o.hole);
+  if (s.type === 'region') return s.params.pieces.length > 1 || s.params.pieces.some((pc) => pc.holes?.length);
+  return s.type === 'path' && isClosed(s) && !!s.params.more?.length;
 };
 
 // A closed path's outlines: [{ nodes (local), ring, hole }].
@@ -88,11 +88,12 @@ function pathOutlines(s) {
   return outlines.map((o) => ({ ...o, hole: holes.has(o.ring) }));
 }
 
-export const canSeparateHoles = (shapes) => shapes.some(hasHoles);
+export const canBreakApart = (shapes) => shapes.some(hasOutlines);
 
-export function separateHolesSelected() {
-  const shapes = inStackOrder().filter(hasHoles);
-  if (!shapes.length) return 'Select a shape with holes in it';
+export function breakApartSelected() {
+  const shapes = inStackOrder().filter(hasOutlines);
+  if (!shapes.length) return 'Select a shape with holes or more than one piece';
+  const made = [];
   const freed = [];
   beginGesture(); // one undo step for all shapes
   for (const s of shapes) {
@@ -120,10 +121,13 @@ export function separateHolesSelected() {
       return r;
     });
     replaceShapes([s.id], parts);
+    made.push(...parts.map((p) => p.id));
   }
   endGesture();
-  setSelection(freed); // the new shapes have the same color as what they lie on: show where they are
-  return `Separated ${freed.length} hole${freed.length > 1 ? 's' : ''} into solid shapes, now selected (Ctrl+Z to undo)`;
+  // Former holes have the same color as what they lie on: select just them to show where they are.
+  setSelection(freed.length ? freed : made);
+  const holes = freed.length ? `; the ${freed.length === 1 ? 'one that was a hole is' : `${freed.length} that were holes are`} selected` : '';
+  return `Broke apart into ${made.length} shapes${holes} (Ctrl+Z to undo)`;
 }
 
 // Silhouette: one outline around everything selected (imported models included), in the current
@@ -268,7 +272,7 @@ export function flipSelected(axis) {
 const area = (ring) => ring.reduce((a, p, i) => { const q = ring[(i + 1) % ring.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
 const centroid = (ring) => [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
 
-export function canBreakApart(shapes) {
+export function canSeparatePieces(shapes) {
   return shapes.some((s) => s.type === 'region' && s.params.pieces?.length > 1);
 }
 
