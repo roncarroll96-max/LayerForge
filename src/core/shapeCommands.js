@@ -5,7 +5,10 @@ import {
   selectedShapes, replaceShapes, insertShapesBelow, updateShapes, newId, nextName, setSelection,
   beginGesture, endGesture, topGroupId, changeDoc, resolveHeights, groupForNewShape, DEFAULT_BASE_THICKNESS,
 } from './document.js';
-import { regionFromWorldPieces, shapesBBox, isClosed, copyStyle } from './geometry.js';
+import {
+  regionFromWorldPieces, shapesBBox, isClosed, copyStyle, nestRings, pathPatchFromLocalNodes, tiltOf, revolveOf, sweepOf,
+} from './geometry.js';
+import { localContours, flattenNodes } from './pathNodes.js';
 import {
   shapePieces, outlinePieces, offsetPieces, silhouettePieces,
 } from './shapeOps.js';
@@ -67,6 +70,60 @@ export function breakApartSelected() {
   endGesture();
   setSelection(made.map((p) => p.id));
   return `Broke apart into ${made.length} shapes`;
+}
+
+// Separate holes: every outline of the shape becomes a solid shape of its own, so a square with
+// four holes becomes a solid square with four solid shapes lying on it. Paths keep their nodes and
+// curves. Tilted, revolved and swept shapes are left alone.
+const hasHoles = (s) => {
+  if (tiltOf(s) || revolveOf(s) || sweepOf(s)) return false;
+  if (s.type === 'region') return s.params.pieces.some((pc) => pc.holes?.length);
+  return s.type === 'path' && isClosed(s) && !!s.params.more?.length && pathOutlines(s).some((o) => o.hole);
+};
+
+// A closed path's outlines: [{ nodes (local), ring, hole }].
+function pathOutlines(s) {
+  const outlines = localContours(s).map((nodes) => ({ nodes, ring: flattenNodes(nodes, true) })).filter((o) => o.ring.length >= 3);
+  const holes = new Set(nestRings(outlines.map((o) => o.ring)).flatMap((pc) => pc.holes));
+  return outlines.map((o) => ({ ...o, hole: holes.has(o.ring) }));
+}
+
+export const canSeparateHoles = (shapes) => shapes.some(hasHoles);
+
+export function separateHolesSelected() {
+  const shapes = inStackOrder().filter(hasHoles);
+  if (!shapes.length) return 'Select a shape with holes in it';
+  const freed = [];
+  beginGesture(); // one undo step for all shapes
+  for (const s of shapes) {
+    const outlines = s.type === 'path' ? pathOutlines(s)
+      : outlinePieces(s).flatMap((pc) => [{ ring: pc.outer, hole: false }, ...pc.holes.map((ring) => ({ ring, hole: true }))]);
+    // Largest first (at the bottom), so whatever lies inside another outline ends up on top of it.
+    outlines.sort((a, b) => Math.abs(area(b.ring)) - Math.abs(area(a.ring)));
+    const solids = outlines.filter((o) => !o.hole).length;
+    let holeNo = 0, solidNo = 0;
+    const parts = outlines.map(({ nodes, ring, hole }) => {
+      const outer = area(ring) < 0 ? [...ring].reverse() : ring;
+      // A path outline is already in the shape's own frame; region rings are in world mm.
+      const r = regionFrom(s, [{ outer, holes: [] }], 'region');
+      if (nodes) {
+        const p = pathPatchFromLocalNodes(s, nodes, 0, [nodes]);
+        Object.assign(r, {
+          type: 'path', x: p.x, y: p.y, width: p.width, height: p.height, rotation: s.rotation || 0,
+          params: { nodes: p.nodes, closed: true, strokeWidth: s.params.strokeWidth ?? 1 },
+        });
+      }
+      copyStyle(s, r);
+      r.restsOn = s.restsOn ?? null;
+      r.name = hole ? `${s.name} hole ${++holeNo}` : solids > 1 ? `${s.name} ${++solidNo}` : s.name;
+      if (hole) freed.push(r.id);
+      return r;
+    });
+    replaceShapes([s.id], parts);
+  }
+  endGesture();
+  setSelection(freed); // the new shapes have the same color as what they lie on: show where they are
+  return `Separated ${freed.length} hole${freed.length > 1 ? 's' : ''} into solid shapes, now selected (Ctrl+Z to undo)`;
 }
 
 // Silhouette: one outline around everything selected (imported models included), in the current

@@ -15,7 +15,7 @@ import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_T
 import { icon } from './icons.js';
 import {
   combineSelected, breakApartSelected,
-  canBreakApart, offsetSelected, alignSelected, centerOnPlate, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
+  canBreakApart, canSeparateHoles, separateHolesSelected, offsetSelected, alignSelected, centerOnPlate, distributeSelected, ALIGN_EDGES, silhouetteSelected, makeCircleSelected, roundCirclesSelected,
   flipSelected,
 } from '../core/shapeCommands.js';
 import { CIRCLE_LEVELS } from '../core/circles.js';
@@ -777,7 +777,8 @@ export function initPropertiesPanel(body, title) {
       btns.push(flyoutButton('Boolean…', 'Union, Subtract, Intersection, Weld or the Boolean Assistant', 'boolean', booleanFlyout));
       btns.push(cmdButton('Combine', 'Join the selected shapes into one shape without merging them: each keeps its own outline and holes (Ctrl+K). Break apart splits them again.', combineSelected));
     }
-    if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Split the shape so each separate solid piece becomes its own shape (Ctrl+Shift+K). Holes stay cut into the piece they belong to; they are not filled in or turned into shapes.', breakApartSelected));
+    if (canBreakApart(shapes)) btns.push(cmdButton('Break apart', 'Split the shape so each separate solid piece becomes its own shape (Ctrl+Shift+K). Holes stay cut into the piece they belong to; use Separate holes to turn them into shapes.', breakApartSelected));
+    if (canSeparateHoles(shapes)) btns.push(cmdButton('Separate holes', 'Turn every hole into a solid shape of its own and fill in the shape it was cut from. The new shapes lie on top in the same color, and are selected so you can move, recolor or delete them.', separateHolesSelected));
     if (!mesh) btns.push(flyoutButton('Offset Path…', 'Grow or shrink the outline, as a copy or the shape itself', 'offset', offsetFlyout));
     const simplifiable = shapes.filter(canSimplify);
     if (simplifiable.length) btns.push(flyoutButton('Simplify…', 'Redraw with fewer nodes', 'simplify', () => simplifyFlyout(simplifiable)));

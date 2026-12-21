@@ -51,11 +51,11 @@ const HAND_ICON = new Path2D('M8.5 12.5V7a1.2 1.2 0 0 1 2.4 0v4.5M10.9 11V5.5a1.
 export const TOOL_INFO = {
   select: { label: 'Select', key: 'V', hint: 'Click a shape to select it (grouped shapes select together; click again to pick just that one) · right-click for a menu · drag to move (or the hand in the middle) · pink guides show what lines up (let go while one shows to land exactly on it) · the hand turns green when centered on another shape · hold Alt to snap to the grid · handles resize or rotate · drag right on empty space: select shapes fully inside the box · drag left: also select what the box touches' },
   node: { label: 'Node edit', key: 'A', hint: 'Click a path to edit its nodes' },
-  rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square' },
-  rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel' },
-  ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle' },
-  polygon: { label: 'Polygon', key: 'N', hint: 'Drag to draw a polygon (Shift: even width and height) · number of sides is in the properties panel' },
-  star: { label: 'Star', key: 'S', hint: 'Drag to draw a star (Shift: even width and height) · points and inner size are in the properties panel' },
+  rect: { label: 'Rectangle', key: 'R', hint: 'Drag to draw a rectangle (Shift: square) · click for a 20 mm square · keep drawing for more · Escape: back to Select' },
+  rounded: { label: 'Rounded rectangle', key: 'U', hint: 'Drag to draw a rounded rectangle (Shift: square) · corner radius is in the properties panel · keep drawing for more · Escape: back to Select' },
+  ellipse: { label: 'Ellipse', key: 'E', hint: 'Drag to draw an ellipse (Shift: circle) · click for a 20 mm circle · keep drawing for more · Escape: back to Select' },
+  polygon: { label: 'Polygon', key: 'N', hint: 'Drag to draw a polygon (Shift: even width and height) · number of sides is in the properties panel · keep drawing for more · Escape: back to Select' },
+  star: { label: 'Star', key: 'S', hint: 'Drag to draw a star (Shift: even width and height) · points and inner size are in the properties panel · keep drawing for more · Escape: back to Select' },
   line: { label: 'Line', key: 'L', hint: 'Click point after point for a line with straight segments · double-click or Enter to finish · click the first point to close and fill · Backspace removes the last point · Shift: 15° steps · a single drag draws one straight line · Escape cancels' },
   text: { label: 'Text', key: 'T', hint: 'Click where the text should start, then type in the panel on the right' },
   pencil: { label: 'Pencil (freehand)', key: 'F', hint: 'Hold the mouse button down and draw: the stroke becomes a smooth curved path · end where you started to close and fill it · draw slowly for more detail · Escape leaves the tool' },
@@ -565,7 +565,7 @@ export function createTools(view) {
     }
     draw = null;
     addShape({ type: def.type, ...box, params: def.params(), nameKind: def.nameKind });
-    setTool('select');
+    view.requestRender(); // the tool stays on for the next shape (Escape or V goes back to Select)
   }
 
   function previewShape(tool) {

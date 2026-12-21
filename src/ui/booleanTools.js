@@ -6,7 +6,7 @@ import { appState, setState, subscribe, is2dMode } from '../core/appState.js';
 import { colorHex } from '../core/colors.js';
 import { shapePieces } from '../core/shapeOps.js';
 import {
-  BOOLEAN_OPS, booleanUnits, booleanCheck, booleanReason, booleanResult, booleanBase, applyBoolean, setBooleanKeep,
+  BOOLEAN_OPS, booleanUnits, booleanCheck, booleanReason, booleanResult, booleanBase, booleanUsed, applyBoolean, setBooleanKeep,
 } from '../core/booleanCommands.js';
 
 const KEEP_LABEL = 'Keep originals';
@@ -207,19 +207,20 @@ function createAssistant() {
   function computeOptions() {
     units = booleanUnits();
     const check = booleanCheck(units);
-    const [a, b] = units;
-    const two = !check.pair;
+    const ready = !check.pair;
+    const a = units[0], z = units.at(-1);
+    const many = units.length > 2;
     const list = [
       { op: 'union', label: 'Union', sub: 'Merge into one' },
-      { op: 'subtract', label: 'Subtract', sub: two ? `${a.name} minus ${b.name}` : 'Second cut out of first' },
-      { op: 'subtractReverse', label: 'Subtract', sub: two ? `${b.name} minus ${a.name}` : 'First cut out of second' },
-      { op: 'intersect', label: 'Intersection', sub: 'Only the overlap' },
+      { op: 'subtract', label: 'Subtract', sub: ready ? `${a.name} minus ${many ? 'the others' : z.name}` : 'Others cut out of first' },
+      { op: 'subtractReverse', label: 'Subtract', sub: ready ? `${z.name} minus ${many ? 'the others' : a.name}` : 'Others cut out of last' },
+      { op: 'intersect', label: 'Intersection', sub: many ? 'Only where all overlap' : 'Only the overlap' },
       { op: 'weld', label: 'Weld', sub: units.flatMap((u) => u.shapes).length > 2 ? 'Every shape merged' : 'Merge, ignore groups' },
     ];
     options = list.map((o) => {
       const reason = o.op === 'weld' ? check.weld : check.pair;
       const pieces = reason ? [] : booleanResult(o.op, units);
-      return { ...o, reason: reason || (pieces.length ? '' : o.op === 'intersect' ? 'They don\'t overlap' : 'Nothing would be left'), pieces };
+      return { ...o, reason: reason || (pieces.length ? '' : o.op === 'intersect' ? (many ? 'No area shared by all' : 'They don\'t overlap') : 'Nothing would be left'), pieces };
     });
     if (chosen && options.find((o) => o.op === chosen)?.reason) chosen = null;
   }
@@ -230,16 +231,16 @@ function createAssistant() {
       booleanPreview: o ? {
         pieces: o.pieces,
         colorId: booleanBase(op, units).colorId,
-        ids: units.flatMap((u) => u.shapes.map((s) => s.id)),
+        ids: booleanUsed(op, units).flatMap((u) => u.shapes.map((s) => s.id)),
       } : null,
     });
   }
 
   function render() {
     const check = booleanCheck(units);
-    const [a, b] = units;
+    const a = units[0], z = units.at(-1);
     const intro = !check.pair
-      ? `First: <b>${esc(a.name)}</b> · Second: <b>${esc(b.name)}</b>`
+      ? `First: <b>${esc(a.name)}</b> · ${units.length > 2 ? `Last: <b>${esc(z.name)}</b> · ${units.length} items` : `Second: <b>${esc(z.name)}</b>`}`
       : !check.weld ? `${esc(check.pair)}.` : esc(check.weld);
     const box = thumbBox(units);
     panel.innerHTML = `
