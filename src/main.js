@@ -127,7 +127,7 @@ async function runExport() {
 document.getElementById('btnExport').addEventListener('click', runExport);
 
 // Development-only handle for testing from the browser console; not included in built versions.
-if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, export3MF, cad, importer };
+if (import.meta.env.DEV) window.layerforge = { appState, setState, setSelection, newDocument, replaceDocument, view2d, viewport, export3MF, cad, importer };
 
 // ---------- CAD engine ----------
 cad.init()

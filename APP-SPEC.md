@@ -89,6 +89,11 @@ face-down printing and an exploded 3D view.
 - **Scale (R):** width, depth and thickness handles (thickness gives the shapes their own); one
   shape scales along its own sides; thickness grows up from the layer.
 - **Drop on (D):** click an object to rest the selection on it, keeping its place across the plate.
+- **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
+  distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
+  across. Esc clears, then leaves the tool.
+- **Repeat…** (3D panel, 2D Properties and right-click menu): evenly spaced copies in a row, a grid or a
+  circle, with a preview. One undo step.
 - While a handle is dragged only an orange outline moves; the model rebuilds when you let go. Each
   drag is one undo step. Shift snaps (1 mm, 15°, 5%). Esc clears the selection, Delete deletes.
 - Versions stay in the 0.7x range until most features work; 1.0 comes later.

@@ -349,6 +349,17 @@ input:disabled { opacity: 0.55; }
 .shortcuts-grid kbd { font: inherit; padding: 1px 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: nowrap; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
+/* ---------- Repeat window ---------- */
+.repeat-dialog { width: min(600px, calc(100vw - 40px)); }
+.repeat-kinds { display: flex; gap: 6px; margin-bottom: 12px; }
+.repeat-body { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; }
+.repeat-fields[hidden] { display: none; }
+.dialog .repeat-fields label.field { display: grid; grid-template-columns: 88px 1fr 22px; gap: 6px; margin-bottom: 8px; }
+.dialog .repeat-fields label.field .palette-select { grid-column: 2 / -1; }
+.dialog .repeat-fields label.check { display: flex; color: var(--text); }
+.repeat-preview { width: 100%; height: 240px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.repeat-plate { fill: var(--panel-2); stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
 /* ---------- Template picker ---------- */
 .template-dialog { width: min(680px, calc(100vw - 40px)); }
 .template-dialog .hint { margin: -4px 0 12px; }
@@ -475,7 +486,16 @@ body.drop-hot::after {
 .tool-btn .ba-arrow { fill: currentColor; stroke: none; }
 .boolean-btn { position: relative; }
 .boolean-bar { top: 32px; left: 82px; gap: 2px; background: rgba(29, 32, 39, 0.94); border-radius: 8px; }
-.boolean-bar .bar-label { padding: 0 6px 0 4px; }
+.boolean-bar /* What the Measure tool found, beside it on the model. */
+#viewport3d { position: relative; }
+.measure-label {
+  position: absolute; z-index: 1; transform: translate(-50%, calc(-100% - 12px)); pointer-events: none; white-space: nowrap;
+  display: grid; justify-items: center; gap: 1px; padding: 4px 9px; border-radius: 6px; font-size: 12px;
+  background: rgba(21, 23, 28, 0.92); border: 1px solid var(--line); color: var(--text-dim);
+}
+.measure-label[hidden] { display: none; }
+.measure-label strong { color: var(--text); font-size: 14px; }
+.bar-label { padding: 0 6px 0 4px; }
 .boolean-bar .bar-sep { width: 1px; align-self: stretch; margin: 3px 4px; background: var(--line); }
 .tool-btn .ba-cut { stroke: #ef5b5b; stroke-width: 1.8; }
 .tool-btn.unavailable { opacity: 0.4; }

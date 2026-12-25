@@ -494,24 +494,29 @@ export function duplicateSelected() {
 // Adds copies of `src` (shapes) and `groups` ({ id: group }) as one undo step and selects them.
 // Those groups are copied with their nesting; copies of shapes from any other group stay in that
 // group, if the design has it. Copies stacked together stay stacked.
-export function addCopies(src, groups) {
+export const addCopies = (src, groups) => addCopySets([src], groups);
+
+// The same for several sets of copies at once, each with groups of its own.
+export function addCopySets(sets, groups) {
   const own = appState.doc.groups;
-  const idMap = new Map(src.map((s) => [s.id, newId()]));
-  const groupMap = new Map(Object.keys(groups).map((g) => [g, newId('g')]));
-  const mapGroup = (g) => groupMap.get(g) || (own[g] ? g : null);
   const shapeName = copyNamer(appState.doc.shapes.map((s) => s.name));
   const groupName = copyNamer(Object.values(own).map((g) => g.name || 'Group'));
-  const copies = src.map((s) => ({
-    ...structuredClone(s),
-    id: idMap.get(s.id),
-    name: shapeName(s.name),
-    restsOn: idMap.get(s.restsOn) || s.restsOn,
-    groupId: mapGroup(s.groupId),
-  }));
+  const newGroups = {};
+  const copies = sets.flatMap((src) => {
+    const idMap = new Map(src.map((s) => [s.id, newId()]));
+    const groupMap = new Map(Object.keys(groups).map((g) => [g, newId('g')]));
+    const mapGroup = (g) => groupMap.get(g) || (own[g] ? g : null);
+    for (const [oldId, id] of groupMap) newGroups[id] = { name: groupName(groups[oldId].name || 'Group'), parentId: mapGroup(groups[oldId].parentId) };
+    return src.map((s) => ({
+      ...structuredClone(s),
+      id: idMap.get(s.id),
+      name: shapeName(s.name),
+      restsOn: idMap.get(s.restsOn) || s.restsOn,
+      groupId: mapGroup(s.groupId),
+    }));
+  });
   changeDoc((doc) => {
-    for (const [oldId, id] of groupMap) {
-      doc.groups[id] = { name: groupName(groups[oldId].name || 'Group'), parentId: mapGroup(groups[oldId].parentId) };
-    }
+    Object.assign(doc.groups, newGroups);
     doc.shapes.push(...copies);
     pruneGroups(doc);
   });

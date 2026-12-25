@@ -15,6 +15,7 @@ import { runBoolean } from './booleanTools.js';
 import { copySelected, cutSelected } from '../core/clipboard.js';
 import { moveShapesToLayer } from '../core/layers.js';
 import { setStatus } from './shell.js';
+import { openRepeat } from './repeatDialog.js';
 import { ungroupSelection, canUngroup } from '../text/textCommands.js';
 
 // options.onRename: shown as "Rename" (the Objects list renames in place); options.heading
@@ -124,6 +125,7 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
     { label: 'Cut (Ctrl+X)', run: () => setStatus(cutSelected()) },
     { label: 'Copy (Ctrl+C)', title: 'Ctrl+V pastes it, also into another project', run: () => setStatus(copySelected()) },
     { key: 'D', label: 'Duplicate (Ctrl+D)', run: duplicateSelected },
+    { label: 'Repeat…', title: 'Evenly spaced copies in a row, a grid or a circle', run: openRepeat },
     { label: 'Delete (Delete key)', run: deleteSelected },
     'sep',
     { label: 'Raise (Page Up)', run: () => reorderSelected(1) },

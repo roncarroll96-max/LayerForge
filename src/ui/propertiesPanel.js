@@ -1,5 +1,6 @@
 // Right-hand properties panel for the 2D view. Typed values apply on Enter or when the field
 // loses focus. Positions are shape centres, in mm, with Y pointing up like the printer bed.
+import { openRepeat } from './repeatDialog.js';
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
   selectedShapes, updateShapes, selectionBBox, changeDoc, resolveHeights, topGroupId, reorderSelected, duplicateSelected,
@@ -797,6 +798,7 @@ export function initPropertiesPanel(body, title) {
       cmdButton('Bring to Front', 'Put the selection on top of everything else in the stack', () => { reorderSelected('top'); return ''; }),
       cmdButton('Send to Back', 'Put the selection under everything else in the stack', () => { reorderSelected('bottom'); return ''; }),
       cmdButton('Duplicate', 'Copy the selection (Ctrl+D)', () => { duplicateSelected(); return ''; }),
+      cmdButton('Repeat…', 'Evenly spaced copies in a row, a grid or a circle', () => { openRepeat(); return ''; }),
       cmdButton('Hide', 'Hide the selection (show it again with the eye in the Objects list)', () => {
         updateShapes(shapes.map((s) => s.id), (sh) => { sh.visible = false; });
         return '';

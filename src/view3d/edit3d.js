@@ -1,6 +1,7 @@
 // Editing in the 3D view: click to select, handles to move, rotate and scale (one tool at a time:
 // Q select, W move, E rotate, R scale), drag a selected object to slide it and drop it onto
 // whatever is under it, and "Drop on" (D) to rest the selection on top of an object you click.
+// Measure (M) is in measure3d.js.
 //
 // While a handle is dragged only an outline of the selection moves (the model rebuilds when you
 // let go), so big designs stay smooth. Everything works in design coordinates; the 3D view may
@@ -22,6 +23,8 @@ import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, set
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
 import { centerOnPlate } from '../core/shapeCommands.js';
+import { openRepeat } from '../ui/repeatDialog.js';
+import { initMeasure } from './measure3d.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('edit3d');
@@ -35,6 +38,7 @@ export const TOOLS_3D = {
   rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin, the red and green rings to tilt · Shift snaps to 15°' },
   scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
+  measure: { key: 'M', label: 'Measure', hint: 'Point at an edge for its length · click two points for the distance · Esc leaves' },
 };
 
 export function initEdit3d(viewport, sidePanel) {
@@ -64,6 +68,8 @@ export function initEdit3d(viewport, sidePanel) {
     raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
     return raycaster;
   }
+
+  const measure = initMeasure(viewport, { rayFrom, onText: (hint, text) => { setHint(hint); if (text) setStatus(text); } });
 
   // The shape under the pointer: the hit on the model, mapped back to the design.
   function pickShape(e) {
@@ -112,7 +118,8 @@ export function initEdit3d(viewport, sidePanel) {
     if (outline) { proxy.remove(outline); outline.geometry.dispose(); outline = null; }
     proxy.position.set(0, 0, 0); proxy.quaternion.identity(); proxy.scale.set(1, 1, 1);
     const shapes = selectedShapes().filter(isShown);
-    const info = appState.mode === 'view3d' ? selectionInfo(shapes) : null;
+    // No outline while measuring: it would hide the edges.
+    const info = appState.mode === 'view3d' && appState.tool3d !== 'measure' ? selectionInfo(shapes) : null;
     if (!info) { tc.detach(); renderSidePanel(); viewport.requestRender(); return; }
     frame = printFrame();
     const lift = liftOf(shapes);
@@ -304,6 +311,7 @@ export function initEdit3d(viewport, sidePanel) {
   dom.addEventListener('pointerdown', (e) => {
     if (appState.mode !== 'view3d' || e.button !== 0) return;
     if (tc.dragging || tc.axis) return; // the handles have it
+    if (appState.tool3d === 'measure') { down = { x: e.clientX, y: e.clientY, shape: null, moved: false }; return; }
     const shape = pickShape(e);
     down = { x: e.clientX, y: e.clientY, shape, moved: false, wasSelected: !!shape && appState.selection.includes(shape.id) };
     // Alt+click goes straight to the one part, out of its group, so it can be dragged on its own.
@@ -327,6 +335,7 @@ export function initEdit3d(viewport, sidePanel) {
   });
 
   dom.addEventListener('pointermove', (e) => {
+    if (appState.tool3d === 'measure' && appState.mode === 'view3d' && !e.buttons) measure.move(e);
     if (!down) return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) down.moved = true;
     if (!body || !down.moved) return;
@@ -359,6 +368,7 @@ export function initEdit3d(viewport, sidePanel) {
       }
     }
     if (d.moved || e.type === 'pointercancel') return; // that was an orbit
+    if (appState.tool3d === 'measure') { measure.click(e); return; }
     downWasSelected = d.wasSelected;
     clickAt(d.shape, e);
   }
@@ -435,7 +445,9 @@ export function initEdit3d(viewport, sidePanel) {
     if (!shapes.length) {
       const p = document.createElement('p');
       p.className = 'hint small';
-      p.textContent = 'Click an object to select it.';
+      p.textContent = appState.tool3d === 'measure'
+        ? 'Point at an edge to see its length, or a hole to see its diameter. Click two points to measure between them: corners and edges catch, two holes measure center to center, and two parallel edges straight across.'
+        : 'Click an object to select it.';
       sidePanel.appendChild(p);
       return;
     }
@@ -503,7 +515,13 @@ export function initEdit3d(viewport, sidePanel) {
     center.textContent = 'Center on plate';
     center.title = 'Move the whole selection to the middle of the build plate; the items keep their spacing (Shift+Home)';
     center.addEventListener('click', () => setStatus(centerOnPlate()));
-    sidePanel.append(label, rest, center);
+    const repeat = document.createElement('button');
+    repeat.type = 'button';
+    repeat.className = 'action-btn';
+    repeat.textContent = 'Repeat…';
+    repeat.title = 'Evenly spaced copies in a row, a grid or a circle';
+    repeat.addEventListener('click', openRepeat);
+    sidePanel.append(label, rest, center, repeat);
     renderTilt(shapes);
     renderForm(shapes);
     renderShell(shapes);
@@ -873,7 +891,7 @@ export function initEdit3d(viewport, sidePanel) {
   }
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
-    dom.style.cursor = appState.tool3d === 'drop' ? 'crosshair' : '';
+    dom.style.cursor = /^(drop|measure)$/.test(appState.tool3d) ? 'crosshair' : '';
   }
 
   window.addEventListener('keydown', (e) => {
@@ -884,7 +902,7 @@ export function initEdit3d(viewport, sidePanel) {
     if (tool) { e.preventDefault(); setTool(tool); return; }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (appState.tool3d === 'drop') setTool('move');
+      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (appState.tool3d === 'drop') setTool('move');
       else setSelection([]);
       return;
     }
@@ -895,6 +913,9 @@ export function initEdit3d(viewport, sidePanel) {
   subscribe((s, patch) => {
     if ('tool3d' in patch) { syncButtons(); if (s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint); }
     if ('mode' in patch && s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint);
+    if ('tool3d' in patch || 'mode' in patch) measure.show(s.mode === 'view3d' && s.tool3d === 'measure');
+    // What was measured may be somewhere else now.
+    if ('docVersion' in patch || 'exploded' in patch || patch.preview?.status === 'ready') measure.clear();
     // Out of sight there is nothing to refresh; coming back to the 3D view is a mode change.
     if ('mode' in patch) refresh();
     else if (s.mode === 'view3d' && ('selection' in patch || 'docVersion' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch)) refresh();
