@@ -310,15 +310,21 @@ input:disabled { opacity: 0.55; }
 .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .check input { accent-color: var(--accent); }
 
-/* ---------- 3D preview panel ---------- */
+/* ---------- Printing problems (over the 3D view) ---------- */
 .problems {
-  margin-top: 14px; padding: 10px; border: 1px solid rgba(242, 201, 76, 0.45); border-radius: var(--radius);
-  background: rgba(242, 201, 76, 0.07); display: grid; gap: 6px;
+  position: absolute; left: 10px; bottom: 10px; width: 340px; max-width: calc(100% - 20px);
+  border: 1px solid rgba(242, 201, 76, 0.45); border-radius: var(--radius); background: rgba(33, 32, 28, 0.94);
 }
-.problems strong { color: var(--warn); font-size: 12px; }
+.problems:not([open]) { width: auto; }
+.problems summary { padding: 8px 10px; color: var(--warn); font-size: 12px; font-weight: 600; cursor: pointer; }
+.problem-list { display: grid; gap: 6px; max-height: 30vh; padding: 0 10px 10px; overflow-y: auto; }
 .problem-item {
   text-align: left; background: transparent; border: 0; padding: 2px 0; color: var(--text); font-size: 12px; line-height: 1.4;
+  overflow-wrap: anywhere; cursor: pointer;
 }
+.problem-row { display: flex; gap: 8px; align-items: flex-start; }
+.problem-row .problem-item { flex: 1; min-width: 0; }
+.problem-row .mini-btn { flex: none; }
 .problem-item:hover { text-decoration: underline; }
 
 /* ---------- Dialog ---------- */

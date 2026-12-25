@@ -15,6 +15,7 @@ import { initPropertiesPanel } from './ui/propertiesPanel.js';
 import { initObjectsPanel } from './ui/objectsPanel.js';
 import { initPanelResize } from './ui/panelResize.js';
 import { initPanelTabs } from './ui/panelTabs.js';
+import { initProblemsBox } from './ui/problemsBox.js';
 import { initPaletteBar } from './ui/paletteBar.js';
 import { initFileMenu } from './ui/fileMenu.js';
 import { initRecovery } from './io/recovery.js';
@@ -50,7 +51,7 @@ initPropertiesPanel(document.getElementById('propsPanel'), document.getElementBy
 initObjectsPanel(document.getElementById('objectsList'), document.getElementById('objectsToolbar'));
 const appEl = document.getElementById('app');
 initPanelResize(appEl, { panel: document.querySelector('.panel-right'), side: 'right', key: 'layerforge.sideWidth', label: 'Properties and Layers', standard: 300 });
-initPanelTabs(document.querySelector('.panel-right'));
+const panelTabs = initPanelTabs(document.querySelector('.panel-right'));
 initPaletteBar();
 initRevolvePanel(document.getElementById('revolvePanel'));
 const importer = initImport({ setStatus });
@@ -96,7 +97,7 @@ subscribe((s, patch) => {
 
 // ---------- 3D preview ----------
 const statsEl = document.getElementById('previewStats');
-const problemsEl = document.getElementById('previewProblems');
+initProblemsBox(document.getElementById('problemsBox'), { showProperties: () => panelTabs.show('props') });
 createPreviewBuilder({ viewport, onResult: () => applyExplode(), onError: (err) => setStatus(`3D preview failed: ${err.message}`, true) });
 
 function renderPreviewInfo() {
@@ -115,24 +116,6 @@ function renderPreviewInfo() {
     const dd = document.createElement('dd'); dd.textContent = v;
     return [dt, dd];
   }));
-  problemsEl.replaceChildren();
-  if (p.problems?.length) {
-    const box = document.createElement('div');
-    box.className = 'problems';
-    const h = document.createElement('strong');
-    h.textContent = `Printing problems (${p.problems.length})`;
-    box.appendChild(h);
-    for (const pr of p.problems) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'problem-item';
-      b.textContent = `${pr.name} ${pr.message}`;
-      b.title = 'Show me: select this shape in the 2D view';
-      b.addEventListener('click', () => { if (pr.id) { setState({ mode: 'design2d' }); setSelection([pr.id]); } });
-      box.appendChild(b);
-    }
-    problemsEl.appendChild(box);
-  }
 }
 subscribe((s, patch) => { if ('preview' in patch) renderPreviewInfo(); });
 renderPreviewInfo();
