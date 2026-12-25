@@ -46,6 +46,13 @@ export function serializeProject(doc, indent = 2) {
 }
 
 // Returns { doc, plate, skipped, layersMade } or throws an Error with a message suitable for the user.
+// A grip that makes no sense is left off.
+function withGrip(params) {
+  if (!params.grip) return params;
+  const { grip: { kind, count, depth }, ...rest } = params;
+  return Number.isInteger(count) && count >= 3 && count <= 2000 && depth > 0 && Number.isFinite(depth) ? { ...rest, grip: { kind: kind === 'dents' ? 'dents' : 'ridges', count, depth } } : rest;
+}
+
 export function parseProject(text, fileName = 'Untitled') {
   let data;
   try {
@@ -94,7 +101,7 @@ export function parseProject(text, fileName = 'Untitled') {
       ownThickness: Number.isFinite(s.ownThickness) && s.ownThickness > 0 ? s.ownThickness : null,
       lift: num(s.lift, 0),
       groupId: s.groupId && groups[s.groupId] ? String(s.groupId) : null,
-      params: s.params && typeof s.params === 'object' ? s.params : {},
+      params: withGrip(s.params && typeof s.params === 'object' ? s.params : {}),
       ...(s.noFill ? { noFill: true } : {}),
       ...(validStroke(s.stroke) ? {
         stroke: {

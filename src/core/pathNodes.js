@@ -5,6 +5,8 @@
 // params.nodes is outline 0. A closed path may hold more outlines in params.more (each a node
 // list, always closed): separate pieces and holes, filled even-odd (a ring inside a ring is a hole).
 
+import { gripOf, localOutline } from './geometry.js';
+
 const SEG_MM = 0.4;   // curves are flattened into straight pieces about this long
 const KAPPA = 0.5522847498; // handle length for a quarter circle
 
@@ -195,6 +197,7 @@ export function closeNodes(nodes) {
 export function shapeToLocalNodes(shape, polygonPoints) {
   const w = shape.width, h = shape.height, hw = w / 2, hh = h / 2;
   const corner = (p) => ({ p, i: null, o: null, smooth: false });
+  if (gripOf(shape)) return localOutline(shape).map(corner);
   if (shape.type === 'ellipse') {
     const kx = hw * KAPPA, ky = hh * KAPPA;
     return [

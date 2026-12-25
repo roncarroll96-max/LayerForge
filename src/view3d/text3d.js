@@ -57,6 +57,7 @@ export function initText(viewport, { rayFrom, frame, onText, shapeAt, again }) {
     };
     const spot = faces.spotAt(e, through);
     if (!spot) return null;
+    if (spot.grip) return { why: 'Text can\'t go on a grip: use the flat top, or take the grip off' };
     if (spot.ball) return { why: 'Text can\'t follow balls and ovals: use a flat, round or sloping face' };
     const point = [spot.x, spot.y, spot.z], normal = spot.side ? spot.normal : [0, 0, spot.down ? 1 : -1];
     let room, layerId, host;

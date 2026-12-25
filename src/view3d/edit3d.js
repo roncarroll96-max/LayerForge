@@ -16,7 +16,7 @@ import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js
 import {
   canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped,
   canForm, formOf, canCut, isCutter, revolveOf, sweepOf, solidRings, solidBBox, solidHit,
-  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale, canThread, threadOf, faceTextOf,
+  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale, canThread, gripOf, threadOf, faceTextOf,
 } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, setTilt, scaleShapes3d, setLift } from '../core/transform3d.js';
@@ -24,6 +24,7 @@ import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
 import { centerOnPlate, selectionUnits } from '../core/shapeCommands.js';
 import { align3d, canAlign, mirror3d } from '../core/arrange3d.js';
+import { GRIP_KINDS, canGrip, gripFor, gripProblem, thinWall } from '../core/grips.js';
 import { FINE, THREAD_STYLES, threadFor, threadProblem } from '../core/threads.js';
 import { openThreaded } from '../ui/threadDialog.js';
 import { openRepeat } from '../ui/repeatDialog.js';
@@ -567,6 +568,7 @@ export function initEdit3d(viewport, sidePanel) {
     renderTilt(shapes);
     // A thread takes the place of these.
     if (!shapes.some((s) => threadOf(s) || faceTextOf(s))) { renderForm(shapes); renderShell(shapes); renderEdges(shapes); }
+    renderGrip(shapes);
     renderThread(shapes);
     renderCutter(shapes);
   }
@@ -752,6 +754,34 @@ export function initEdit3d(viewport, sidePanel) {
     );
     const inside = same((s) => s.width - s.sweep.width);
     note(`${inside === '' ? '' : `Inside Ø ${fmt(inside)} mm. `}More bar shapes are in the Revolve / Sweep tab.`);
+  }
+
+  // ---------- grip ----------
+  function renderGrip(shapes) {
+    if (!shapes.every(canGrip)) return;
+    sectionHead('Grip');
+    const ids = shapes.map((s) => s.id), across = (s) => Math.min(s.width, s.height);
+    const same = (of) => { const v = shapes.map(of); return v.every((x) => x === v[0]) ? v[0] : ''; };
+    const kind = same((s) => gripOf(s)?.kind || 'none');
+    sidePanel.append(pickRow('Grip', 'Ridges or dents all around, so it is easy to turn', { ...(kind ? {} : { '': 'Mixed' }), none: 'None (smooth)', ...GRIP_KINDS }, kind, (v) => {
+      if (!v) return;
+      const problem = v !== 'none' && shapes.map((s) => gripProblem(gripFor(v, across(s)), across(s))).find(Boolean);
+      if (problem) { setStatus(problem, true); renderSidePanel(); return; }
+      updateShapes(ids, (s) => { if (v === 'none') delete s.params.grip; else s.params.grip = gripFor(v, across(s)); });
+      setStatus(`${who(shapes)}: ${v === 'none' ? 'smooth again' : 'with a grip'} (Ctrl+Z to undo)`);
+    }));
+    if (!kind || kind === 'none') return;
+    const set = (patch) => {
+      const problem = shapes.map((s) => gripProblem({ ...s.params.grip, ...patch }, across(s))).find(Boolean);
+      if (problem) { setStatus(problem, true); renderSidePanel(); } else updateShapes(ids, (s) => { s.params.grip = { ...s.params.grip, ...patch }; });
+    };
+    sidePanel.append(
+      numRow('How many', 'All the way around', same((s) => s.params.grip.count), '', (v) => set({ count: Math.round(v) }), { min: '3' }),
+      numRow('Depth', 'How far they go in; the width stays the outside', same((s) => s.params.grip.depth), 'mm', (v) => set({ depth: v }), { step: '0.1' }),
+    );
+    const problem = shapes.map((s) => gripProblem(s.params.grip, across(s))).find(Boolean), thin = shapes.map(thinWall).filter((v) => v !== null);
+    if (problem) note(problem, true);
+    if (thin.length) note(Math.min(...thin) > 0 ? `The grip leaves only ${fmt(Math.min(...thin))} mm around the hole in it: make it wider, or the grip less deep.` : 'The grip cuts into the hole in it: make it wider, or the grip less deep.', true);
   }
 
   // ---------- thread ----------

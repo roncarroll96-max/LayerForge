@@ -34,7 +34,7 @@ export function createFaceSpots(viewport, { rayFrom, frame }) {
   function sideSpot(spot, near, e, f) {
     const here = [spot.x, spot.y, spot.z], curve = roundSurface(here, near);
     const normal = curve?.normal || near, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    const at = (p, middle = false) => ({ ...spot, x: p[0], y: p[1], z: p[2], side: true, normal, round: !!curve, curve: curve?.curve || null, ball: !!curve && !curve.curve, middle });
+    const at = (p, middle = false) => ({ ...spot, x: p[0], y: p[1], z: p[2], side: true, normal, round: !!curve, curve: curve?.curve || null, ball: !!curve && !curve.curve, grip: curve?.grip || 0, middle });
     const face = e.altKey || e.shiftKey || curve ? null : faceAt(here, near);
     const middle = curve ? (e.altKey || e.shiftKey ? null : curve.level) : face && !face.why && !face.cutter ? sideMiddle(face) : null;
     if (middle && pixels(f.map(middle), spot.lift, e) < CATCH) return at(middle, true);

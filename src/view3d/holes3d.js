@@ -42,7 +42,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
           if (wide === hole.diameter) far = Math.max(far, behind(q));
           // Inside a round hollow the material rises around the middle.
           const first = spot.round && faces.exits(q.map((v, k) => v + inward[k] * 0.05), n, spot.lift)[0];
-          if (first?.out) over = Math.max(over, Math.min(first.at - 0.05, wide / 2));
+          if (first?.out) over = Math.max(over, Math.min(first.at - 0.05, Math.max(wide / 2, spot.grip + 0.1)));
         }
       }
     }

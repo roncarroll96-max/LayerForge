@@ -142,10 +142,24 @@ export function revolveData(s) {
   return { center: toWorld(s, [ax, 0]), start: s.rotation || 0, angle, pieces, rmax };
 }
 
+// ---------- grips ----------
+// params.grip = { kind: 'ridges' | 'dents', count, depth } on a circle or oval: its outline waves in by
+// `depth` that many times around (see grips.js). Its size is the outside.
+export const gripOf = (s) => (s.type === 'ellipse' && s.params.grip?.count >= 3 && s.params.grip.depth > 0 ? s.params.grip : null);
+function gripOutline(w, h, { kind, count, depth }) {
+  const each = Math.min(32, Math.max(8, Math.ceil((Math.PI * Math.max(w, h)) / count / 0.6))), n = count * each, pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, wave = (1 - Math.cos((i / each) * Math.PI * 2)) / 2;
+    const d = depth * (kind === 'dents' ? wave ** 0.6 : wave); // (dents are wider than what is between them)
+    pts.push([(w / 2 - d) * Math.cos(a), (h / 2 - d) * Math.sin(a)]);
+  }
+  return pts;
+}
+
 // ---------- threads ----------
 // shape.thread = { style, pitch, room, lead } winds a screw thread around a plain circle (see
 // threads.js). It takes the place of a form, shell or rounded edge.
-export const canThread = (s) => s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-3 && !s.noFill && !hasLine(s) && !revolveOf(s) && !sweepOf(s);
+export const canThread = (s) => s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-3 && !s.noFill && !hasLine(s) && !revolveOf(s) && !sweepOf(s) && !gripOf(s);
 export const threadOf = (s) => (s.thread?.pitch > 0 && canThread(s) ? s.thread : null);
 
 // ---------- text on a face ----------
@@ -380,7 +394,7 @@ export function solidHit(s, pt, tol) {
 // changed in place, so comparing them by identity is enough. Callers must not change the results.
 const outlines = new WeakMap(); // shape -> { basis, at, ...what has been worked out }
 const basisOf = ({ type, width, height, params: p }) => [
-  type, width, height, p.pieces, p.nodes, p.more, p.pts, p.closed, p.cornerRadius, p.sides, p.points, p.innerRatio,
+  type, width, height, p.pieces, p.nodes, p.more, p.pts, p.closed, p.cornerRadius, p.sides, p.points, p.innerRatio, p.grip,
 ];
 const sameList = (a, b) => a.every((v, i) => v === b[i]);
 
@@ -410,6 +424,7 @@ function makeLocalOutline(shape) {
   switch (shape.type) {
     case 'rect': return roundedRect(w, h, p.cornerRadius || 0);
     case 'ellipse': {
+      if (gripOf(shape)) return gripOutline(w, h, p.grip);
       const pts = [];
       for (let i = 0; i < 96; i++) {
         const a = (i / 96) * Math.PI * 2;

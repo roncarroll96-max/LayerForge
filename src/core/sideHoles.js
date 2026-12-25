@@ -1,7 +1,7 @@
 // Holes in sides and slopes: the same cutters as holes.js makes, turned to go straight into a face.
 import { addGroupOf } from './document.js';
 import { appState } from './appState.js';
-import { formOf, formScale, fullTurn, hasLine, isCutter, matMulVec, revolveOf, solidHit, solidSpan, sweepOf, threadOf, turnAngles } from './geometry.js';
+import { formOf, gripOf, formScale, fullTurn, hasLine, isCutter, matMulVec, revolveOf, solidHit, solidSpan, sweepOf, threadOf, turnAngles } from './geometry.js';
 import { holeName, holeParts, holeProblem } from './holes.js';
 import { isShown, layerById } from './layers.js';
 import { connected, solidBoxes } from './touching.js';
@@ -25,22 +25,24 @@ export function roundSurface(point, normal) {
     const sw = sweepOf(s);
     if (sw && (sw.profile !== 'square' || Math.abs(s.width - s.height) > 1e-3)) continue;
     const R = fullTurn(s), mid = middleOf(s), p = back(R, sub(point, mid)), n = back(R, normal).map((v) => (isCutter(s) ? -v : v));
-    const t = s.thickness, u = p[2] / t + 0.5, form = formOf(s);
+    const grip = gripOf(s)?.depth || 0, t = s.thickness, u = p[2] / t + 0.5, form = formOf(s);
     if (u < -0.01 || u > 1.01) continue;
     for (const side of sw ? [1, -1] : [1]) {
       const a = (s.width + (sw ? side * sw.width : 0)) / 2, b = (s.height + (sw ? side * sw.width : 0)) / 2;
       const f2 = (v) => (form ? formScale(form, v) ** 2 : 1);
       const rho = Math.hypot(p[0] / a, p[1] / b), f = Math.sqrt(f2(u));
-      if (Math.abs(rho - f) * Math.min(a, b) > 0.3) continue;
+      if (Math.abs(rho - f) * Math.min(a, b) > 0.3 + (rho < f ? grip : 0)) continue;
       const lo = Math.max(0, u - 1e-4), hi = Math.min(1, u + 1e-4);
       const g = unit([p[0] / (a * a), p[1] / (b * b), -(f2(hi) - f2(lo)) / (hi - lo) / 2 / t]).map((v) => v * side);
-      if (dot(g, n) < 0.96) continue;
-      const k = rho > 0.01 ? f / rho : 1;
+      if (dot(g, n) < (grip ? 0.3 : 0.96)) continue;
+      // On a grip: from the bottom of its dents, where there is material all along.
+      const k = rho > 0.01 ? (f - grip / Math.min(a, b)) / rho : 1;
       const place = (z, m) => matMulVec(R, [p[0] * m, p[1] * m, z]).map((v, i) => v + mid[i]);
       return {
         point: place(p[2], k), normal: matMulVec(R, g).map((v) => (isCutter(s) ? -v : v)),
         level: form ? null : place(0, k),
-        curve: Math.abs(s.width - s.height) < 1e-3 && (!form || form.kind === 'taper')
+        grip,
+        curve: !grip && Math.abs(s.width - s.height) < 1e-3 && (!form || form.kind === 'taper')
           ? { r: a * f * side * (isCutter(s) ? -1 : 1), axis: matMulVec(R, [0, 0, 1]) } : null,
       };
     }

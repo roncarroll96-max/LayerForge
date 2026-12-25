@@ -98,6 +98,8 @@ face-down printing and an exploded 3D view.
   to cut one straight into it (sides, slopes and round sides too); it is a group of cutters. Cutters cut imported models too.
 - **Text (T):** text on any face: raised, cut in, or level with it in its own color. It bends around round
   sides, cones and the insides of tubes, stays editable, and takes its place out of other colors. Not on balls or ovals.
+- **Grip:** ridges or finger dents around any circle or oval (3D panel: how many, how deep); the width stays the
+  outside. **Bolt, jar…** can put one on a jar's lid, and makes a knob for a bolt. No side text on a grip.
 - **Going along:** a hole or text made with these tools stays on the object it was put on: moving, turning,
   tilting, mirroring, copying, hiding, deleting or resizing the object takes it along, in 2D too. **Let go of…**
   in the 3D panel ends that, **Keep on…** starts it for a loose cutter. Resized cones and balls only keep what

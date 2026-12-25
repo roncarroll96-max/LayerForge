@@ -1,13 +1,15 @@
-// Ready-made threaded parts: bolts, nuts, rods, and a jar with a screw lid. They are groups of ordinary
+// Ready-made threaded parts: bolts, nuts, rods, knobs, and a jar with a screw lid. They are groups of ordinary
 // shapes with threads (see threads.js).
 import { appState } from './appState.js';
 import { addGroupOf, beginGesture, endGesture, setSelection } from './document.js';
+import { gripFor } from './grips.js';
 import { activeLayer } from './layers.js';
 import { METRIC, PROFILE, nominal, threadProblem, usualPitch } from './threads.js';
 
 const round = (v) => Math.round(v * 1000) / 1000;
 const hexagon = (flats) => ({ type: 'polygon', width: flats, height: round(flats / Math.cos(Math.PI / 6)), params: { sides: 6 } });
 const circle = (d) => ({ type: 'ellipse', width: round(d), height: round(d), params: {} });
+const gripped = (across, kind) => ({ params: kind && kind !== 'none' ? { grip: gripFor(kind, across) } : {} });
 const PAST = 0.1; // mm a hole sticks out of the faces it goes through
 
 export const MAKE = {
@@ -15,12 +17,17 @@ export const MAKE = {
   nut: { label: 'Nut', fields: ['size', 'room'] },
   pair: { label: 'Bolt and nut', fields: ['size', 'length', 'room'] },
   rod: { label: 'Threaded rod', fields: ['size', 'length'] },
-  jar: { label: 'Jar with a screw lid', fields: ['inside', 'height', 'wall', 'room'] },
+  jar: { label: 'Jar with a screw lid', fields: ['inside', 'height', 'wall', 'room', 'grip'] },
+  knob: { label: 'Knob for a bolt', fields: ['size', 'across', 'room', 'grip'] },
 };
 
 export function makeProblem(kind, o) {
-  for (const f of MAKE[kind].fields) if (f !== 'size' && f !== 'room' && !(o[f] > 0)) return 'Every size must be more than 0 mm';
+  for (const f of MAKE[kind].fields) if (f !== 'size' && f !== 'room' && f !== 'grip' && !(o[f] > 0)) return 'Every size must be more than 0 mm';
   if (MAKE[kind].fields.includes('room') && !(o.room >= 0)) return 'The extra room can\'t be less than 0 mm';
+  if (kind === 'knob') {
+    const least = Math.ceil((nominal(o.size) + 2 * o.room + 4) / (o.grip === 'none' ? 1 : 0.8));
+    return o.across < least ? `The knob must be at least ${least} mm wide for ${o.size}` : threadProblem({ style: 'metric', pitch: METRIC[o.size][0], room: o.room }, nominal(o.size), nominal(o.size) * 1.25);
+  }
   if (kind !== 'jar') return MAKE[kind].fields.includes('length') ? threadProblem({ style: 'metric', pitch: METRIC[o.size][0], room: 0 }, nominal(o.size), o.length) : '';
   if (o.wall < 0.8) return 'The wall must be at least 0.8 mm';
   if (o.inside < 8) return 'The inside must be at least 8 mm wide';
@@ -39,19 +46,28 @@ export function makeParts(kind, o) {
   if (kind === 'jar') {
     const { pitch, thread, neck, outside } = jarSizes(o), t = { style: 'jar', pitch, room: o.room };
     const lid = neck + 0.5, x = outside / 2 + 3; // the lid is a little deeper, so it closes on the shoulder
+    // A grip is added outside the lid's wall, which keeps its strength.
+    const grip = gripped(outside, o.grip), wide = outside + 2 * (grip.params.grip?.depth || 0);
     return [
       { name: 'Jar', x: -x, parts: [
         { ...circle(outside), name: 'Body', z: 0, thickness: o.height - neck },
         { ...circle(thread), name: 'Neck', z: o.height - neck, thickness: neck, thread: { ...t, room: 0, lead: 'top' } },
         { ...circle(o.inside), name: 'Inside', z: o.wall, thickness: o.height - o.wall + PAST, cut: true },
       ] },
-      { name: 'Lid', x, parts: [
-        { ...circle(outside), name: 'Lid', z: 0, thickness: o.wall + lid },
+      { name: 'Lid', x: wide / 2 + 3, parts: [
+        { ...circle(wide), ...grip, name: 'Lid', z: 0, thickness: o.wall + lid },
         { ...circle(thread), name: 'Thread', z: o.wall, thickness: lid + PAST, cut: true, thread: { ...t, lead: 'top' } },
       ] },
     ];
   }
   const d = nominal(o.size), [pitch, flats, nutHigh, headHigh] = METRIC[o.size], t = { style: 'metric', pitch, room: 0, lead: 'both' };
+  if (kind === 'knob') {
+    const deep = round(d * 1.25), high = deep + 2;
+    return [{ name: `${o.size} knob`, x: 0, parts: [
+      { ...circle(o.across), ...gripped(o.across, o.grip), name: 'Knob', z: 0, thickness: high },
+      { ...circle(d), name: 'Thread', z: 2, thickness: deep + PAST, cut: true, thread: { ...t, room: o.room, lead: 'top' } },
+    ] }];
+  }
   if (kind === 'rod') return [{ name: `${o.size} rod`, x: 0, parts: [{ ...circle(d), name: 'Rod', z: 0, thickness: o.length, thread: t }] }];
   const bolt = { name: `${o.size} × ${round(o.length)} bolt`, x: 0, parts: [
     { ...hexagon(flats), name: 'Head', z: 0, thickness: headHigh },

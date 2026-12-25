@@ -8,7 +8,7 @@ import {
 } from 'replicad';
 import {
   localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
-  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter, threadOf, faceTextOf,
+  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter, gripOf, threadOf, faceTextOf,
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
@@ -109,7 +109,7 @@ function shapeDrawing(s) {
   if (s.type === 'rect') {
     const r = Math.min(p.cornerRadius || 0, w / 2 - 0.001, h / 2 - 0.001);
     d = r > 0.01 ? drawRoundedRectangle(w, h, r) : drawRectangle(w, h);
-  } else if (s.type === 'ellipse') {
+  } else if (s.type === 'ellipse' && !gripOf(s)) {
     if (Math.abs(w - h) < 1e-6) d = drawCircle(w / 2);
     else if (w > h) d = drawEllipse(w / 2, h / 2);
     else d = drawEllipse(h / 2, w / 2).rotate(90, [0, 0]);
@@ -520,7 +520,7 @@ const EDGE_STEP = { preview: 0.2, export: 0.1 };
 // therefore go in steps, which take milliseconds whatever the detail.
 const EXACT_EDGE_MAX_POINTS = 64;
 function exactEdgeOk(s) {
-  if (s.type === 'rect' || s.type === 'ellipse') return true;
+  if (s.type === 'rect' || (s.type === 'ellipse' && !gripOf(s))) return true;
   const n = hasPieces(s)
     ? (s.params.pieces || []).reduce((sum, pc) => sum + pc.outer.length + pc.holes.reduce((m, h) => m + h.length, 0), 0)
     : localOutline(s).length;
@@ -718,7 +718,7 @@ function profiledExact(s) {
   }
   const form = formOf(s);
   if (!form || hasLine(s) || !isFilled(s)) return null;
-  const round = s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-6;
+  const round = s.type === 'ellipse' && !gripOf(s) && Math.abs(s.width - s.height) < 1e-6;
   const R = s.width / 2;
   if (round) {
     const top = formScale(form, s.zFlip ? 0 : 1) * R, bottom = formScale(form, s.zFlip ? 1 : 0) * R;
@@ -841,7 +841,7 @@ const atOrigin = (s) => ({
 // The outline of a shape with straight edges only, as pieces around the origin, or null when it
 // has true curves. Extruding it needs no CAD engine: the triangles are the same, exactly.
 function straightPieces(s0) {
-  if (s0.type === 'ellipse' || !isClosed(s0)) return null;
+  if ((s0.type === 'ellipse' && !gripOf(s0)) || !isClosed(s0)) return null;
   if (s0.type === 'rect' && Math.min(s0.params.cornerRadius || 0, s0.width / 2 - 0.001, s0.height / 2 - 0.001) > 0.01) return null;
   if (hasPieces(s0)) {
     const own = localPieces(s0);

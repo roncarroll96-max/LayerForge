@@ -12,7 +12,7 @@ import {
 import { askDeleteLayer } from './layerDialogs.js';
 import { findColor, customColors, colorHex } from '../core/colors.js';
 import { PALETTES } from '../core/palettes.js';
-import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE, formOf, isCutter, revolveOf, sweepOf, faceTextOf, threadOf, tiltOf } from '../core/geometry.js';
+import { isClosed, isFilled, hasLine, lineColorId, shellOf, edgeOf, EDGE_WHERE_TEXT, DEFAULT_LINE, formOf, isCutter, revolveOf, sweepOf, faceTextOf, gripOf, threadOf, tiltOf } from '../core/geometry.js';
 import { icon } from './icons.js';
 import {
   combineSelected, breakApartSelected, separatePiecesSelected,
@@ -923,6 +923,7 @@ export function initPropertiesPanel(body, title) {
     // 3D settings made in the 3D view or the Revolve / Sweep tab: what they are, and a way back.
     const extras = [
       { has: formOf, text: (s) => ({ taper: `tapers to ${Math.round((s.form.top ?? 0) * 100)} % at the top`, sphere: 'a sphere', dome: 'a dome' })[s.form.kind], off: 'Straight sides', drop: (s) => { delete s.form; }, where: '3D view' },
+      { has: gripOf, text: (s) => `gripped: ${s.params.grip.count} ${s.params.grip.kind === 'dents' ? 'finger dents' : 'ridges'} around it`, off: 'Smooth outline', drop: (s) => { delete s.params.grip; }, where: '3D view' },
       { has: threadOf, text: (s) => `threaded, ${fmt(s.thread.pitch)} mm pitch`, off: 'Smooth again', drop: (s) => { delete s.thread; }, where: '3D view' },
       { has: faceTextOf, text: () => 'on a face (shown from above, in its place)', off: 'Lay it flat', drop: (s) => { delete s.onFace; delete s.tilt; delete s.cut; }, where: '3D view with the Text tool' },
       { has: (s) => tiltOf(s) && !faceTextOf(s), text: (s) => `tilted ${fmt(s.tilt.x || 0)}° around X and ${fmt(s.tilt.y || 0)}° around Y (shown from above, in its tilted place)`, off: 'Stand upright', drop: (s) => { delete s.tilt; }, where: '3D view' },

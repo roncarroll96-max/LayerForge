@@ -265,3 +265,12 @@ export async function reopen() {
   const saved = serializeProject(appState.doc);
   return parseProject(typeof saved === 'string' ? saved : JSON.stringify(saved)).doc.shapes.map((s) => structuredClone(s));
 }
+export const makeProblem = async (...a) => (await import('/src/core/threadParts.js')).makeProblem(...a);
+export async function thinWalls() {
+  const { appState } = await import('/src/core/appState.js'), { thinWall } = await import('/src/core/grips.js');
+  return appState.doc.shapes.map(thinWall).filter((v) => v !== null);
+}
+export async function toPath(ids) {
+  (await import('/src/core/document.js')).setSelection(ids);
+  return (await import('/src/core/nodeCommands.js')).convertSelectedToPath();
+}
