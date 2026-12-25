@@ -11,6 +11,7 @@ import { appState } from './appState.js';
 import { addGroupOf } from './document.js';
 import { isCutter, solidHit, solidSpan, tiltOf } from './geometry.js';
 import { isShown, layerById } from './layers.js';
+import { rootOf } from './together.js';
 
 const SCREWS = {
   M2: { hole: 2.2, cap: 3.8, sunk: 4.4, nut: 4, nutHigh: 1.6, insert: 3.2, insertDeep: 5 },
@@ -127,7 +128,7 @@ export function placeHole(kind, size, h, [x, y], z, down) {
   const L = own && !own.inlay ? own : appState.doc.layers[0];
   const name = holeName(kind, size);
   addGroupOf(name, holeParts(kind, h, { x, y, z: at.z, down, deep }).map(({ z: base, thickness, ...p }) => ({
-    ...p, thickness: round(thickness), ownThickness: round(thickness), layerId: L.id, lift: round(base - L.base),
+    ...p, thickness: round(thickness), ownThickness: round(thickness), layerId: L.id, lift: round(base - L.base), on: rootOf(at.shape).id,
   })));
   const through = h.depth === null || h.depth >= at.room - 1e-6;
   return { ok: true, text: `${name} at X ${round(x)}, Y ${round(y)}: ${through ? 'all the way through' : `${round(deep)} mm deep`} · Ctrl+Z undoes it` };

@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  setKeyShape, setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes, addShape,
+  getShape, setKeyShape, setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes, addShape,
 } from '../core/document.js';
 import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
 import {
@@ -34,6 +34,7 @@ import { initPull } from './pull3d.js';
 import { initText } from './text3d.js';
 import { initHoles } from './holes3d.js';
 import { createLogger } from '../core/log.js';
+import { carried, hostFor, hostOf, putOn, withFollowers } from '../core/together.js';
 
 const log = createLogger('edit3d');
 const DEG = Math.PI / 180;
@@ -428,6 +429,7 @@ export function initEdit3d(viewport, sidePanel) {
 
   // After a slide: rest on the highest other object under the selection's footprint, if any.
   function dropWhereItIs(ids) {
+    if (ids.every((id) => { const s = getShape(id); return isCutter(s) || faceTextOf(s); })) return null; // they stay in what they are in
     const shapes = appState.doc.shapes.filter((s) => ids.includes(s.id));
     if (shapes.some((s) => layerById(s.layerId)?.inlay)) return null; // inlays stay sunk in their layer
     const target = highestUnder(shapes);
@@ -441,7 +443,7 @@ export function initEdit3d(viewport, sidePanel) {
   }
 
   function highestUnder(shapes) {
-    const ids = new Set(shapes.map((s) => s.id));
+    const ids = new Set(withFollowers(shapes).map((s) => s.id));
     const foot = shapes.flatMap((s) => shapePieces(s));
     const fb = solidBBox(shapes);
     if (!foot.length || !fb) return null;
@@ -555,6 +557,7 @@ export function initEdit3d(viewport, sidePanel) {
     repeat.title = 'Evenly spaced copies in a row, a grid or a circle';
     repeat.addEventListener('click', openRepeat);
     sidePanel.append(label, rest, center, repeat);
+    renderOn(shapes);
     renderArrange();
     if (shapes.length === 1 && faceTextOf(shapes[0]) && shapes[0].type === 'text') {
       const edit = Object.assign(document.createElement('button'), { type: 'button', className: 'action-btn', textContent: 'Edit text (T)…', title: 'Change the words, size, depth or angle, or click another place for it' });
@@ -596,6 +599,24 @@ export function initEdit3d(viewport, sidePanel) {
     input.addEventListener('keydown', (e) => e.stopPropagation());
     label.append(Object.assign(document.createElement('span'), { textContent: name }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: unit }));
     return label;
+  }
+
+  // ---------- what goes along with what ----------
+  function renderOn(shapes) {
+    const ids = shapes.map((s) => s.id), hosts = [...new Set(shapes.map((s) => hostOf(s)))];
+    const button = (textContent, title, run) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'action-btn', textContent, title });
+      b.addEventListener('click', run);
+      sidePanel.append(b);
+    };
+    const load = carried(ids);
+    if (load) note(`With ${load} on ${shapes.length > 1 ? 'them' : 'it'}, which ${/^1 \w+$/.test(load) ? 'goes' : 'go'} along.`);
+    if (hosts.length === 1 && hosts[0]) {
+      note(`On ${hosts[0].name}: goes along when that is moved, turned or resized.`);
+      button(`Let go of ${hosts[0].name}`, 'It stays where it is from now on', () => { putOn(ids, null); setStatus(`${who(shapes)}: no longer on ${hosts[0].name}`); });
+    }
+    const host = hostFor(shapes);
+    if (host) button(`Keep on ${host.name}`, 'From now on it goes along when that is moved, turned or resized', () => { putOn(ids, host); setStatus(`${who(shapes)}: now on ${host.name}`); });
   }
 
   // ---------- line up and mirror ----------

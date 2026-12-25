@@ -2,6 +2,7 @@
 // pasted into another project opened here. It isn't put on the system clipboard.
 import { appState } from './appState.js';
 import { selectedShapes, addCopies, wholeGroups, copyShape, deleteSelected } from './document.js';
+import { withFollowers } from './together.js';
 import { colorsToEmbed } from './colors.js';
 
 const PASTE_STEP = 5; // mm right and down for each paste, so a copy never hides the original
@@ -10,7 +11,7 @@ let clip = null;      // { shapes, groups, colors, pastes }
 const count = (n) => `${n} shape${n === 1 ? '' : 's'}`;
 
 export function copySelected() {
-  const src = selectedShapes();
+  const src = withFollowers(selectedShapes());
   if (!src.length) return 'Select something to copy first';
   const groups = {};
   for (const id of wholeGroups(src)) groups[id] = { ...appState.doc.groups[id] };

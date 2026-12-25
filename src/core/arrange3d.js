@@ -6,6 +6,7 @@ import { keyUnit, mirrorLocalX, selectionUnits } from './shapeCommands.js';
 import { formOf, fullTurn, isCutter, matMul, revolveOf, rotZ, solidBBox, solidSpan, sweepOf, faceTextOf, threadOf, turnAngles } from './geometry.js';
 import { getMesh } from './meshStore.js';
 import { meshShapeFromTriangles } from '../io/meshShapes.js';
+import { withFollowers } from './together.js';
 
 const round = (v) => Math.round(v * 1000) / 1000 + 0;
 const RAD = Math.PI / 180;
@@ -39,7 +40,7 @@ export function align3d(axis, edge, to = appState.alignTo) {
     fixed = keyUnit(units);
     if (!fixed) return 'Click the object the others should line up to, then align again';
     target = boxes.get(fixed);
-  } else target = boxOf(selectedShapes());
+  } else target = boxOf(units.flatMap((u) => u.ids.map((id) => byId.get(id))));
   const moves = new Map();
   let low = 0;
   for (const u of units) {
@@ -71,12 +72,12 @@ function turnsOver(s) {
   const f = formOf(s);
   return !f || f.kind === 'sphere' || (f.kind === 'taper' && f.top >= 0.1 && f.top <= 10);
 }
-const canMirror = (s, axis) => s.type !== 'text' || (axis === 'z' && turnsOver(s));
+const canMirror = (s, axis) => s.type !== 'text' || !!faceTextOf(s) || (axis === 'z' && turnsOver(s));
 
 // Turns a shape into its mirror image in the plane where `axis` is `at`. An object is its own
 // outline and height, turned into place (R). Its image is the image of that, turned by M · R · L:
 // L is the flip already made in the object itself, so what is left is a plain turn.
-function mirrorShape(s, axis, at, layers) {
+export function mirrorShape(s, axis, at, layers) {
   const M = FLIP[axis], R = fullTurn(s), [lo, hi] = solidSpan(s);
   const rv = revolveOf(s);
   // A revolve stands on its axis, away from the middle of its outline.
@@ -115,9 +116,12 @@ function mirrorShape(s, axis, at, layers) {
     // The part of a circle it goes round runs the other way: start where it ended.
     const angle = Math.min(360, Math.max(1, Number(rv.angle) || 360));
     turn = matMul(M, matMul(R, matMul(FLIP.y, rotZ(angle >= 360 ? 0 : -angle))));
+  } else if (faceTextOf(s)) {
+    // Goes to the mirrored place, but can still be read (and stays upright).
+    s.onFace = { ...s.onFace, turn: -s.onFace.turn, slope: axis === 'z' ? -s.onFace.slope : s.onFace.slope };
+    turn = matMul(M, matMul(R, axis === 'z' ? FLIP.y : FLIP.x));
   } else {
     mirrorLocalX(s);
-    if (s.onFace) s.onFace = { ...s.onFace, turn: -s.onFace.turn };
     turn = matMul(M, matMul(R, FLIP.x));
   }
 
@@ -137,7 +141,7 @@ function mirrorShape(s, axis, at, layers) {
 // the selection), 'plate' (over to the other side of the build plate) or 'copy' (the same, and the
 // original stays). Upside down is always about its own middle. One undo step.
 export function mirror3d(axis, where = 'own') {
-  const all = selectedShapes();
+  const all = withFollowers(selectedShapes());
   if (!all.length) return 'Select objects first';
   if (axis === 'z') where = 'own';
   const shapes = all.filter((s) => canMirror(s, axis));
@@ -150,18 +154,19 @@ export function mirror3d(axis, where = 'own') {
   if (where === 'copy' && Math.abs(AT.mid(box[axis])) < 1e-3) return 'It is in the middle of the plate: the copy would land on it. Move it to one side first.';
   let ids = shapes.map((s) => s.id);
   let missed = 0;
+  const picked = appState.selection;
   beginGesture();
   try {
     if (where === 'copy') {
       const copies = addCopies(shapes, Object.fromEntries(wholeGroups(shapes).map((g) => [g, appState.doc.groups[g]])));
-      setSelection([...all.map((s) => s.id), ...copies.map((s) => s.id)]);
+      setSelection([...picked, ...appState.selection]);
       ids = copies.map((s) => s.id);
     }
     const set = new Set(ids);
     changeDoc((doc) => {
       const layers = new Map(doc.layers.map((l) => [l.id, l]));
       for (const s of doc.shapes) if (set.has(s.id) && !mirrorShape(s, axis, at, layers)) missed++;
-    });
+    }, { own: true });
   } finally {
     endGesture();
   }

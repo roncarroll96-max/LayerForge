@@ -6,6 +6,7 @@ import { holeName, holeParts, holeProblem } from './holes.js';
 import { isShown, layerById } from './layers.js';
 import { connected, solidBoxes } from './touching.js';
 import { middleOf } from './transform3d.js';
+import { rootOf } from './together.js';
 
 const round = (v) => Math.round(v * 1000) / 1000;
 const PAST = 0.1; // mm a hole starts outside the face and ends past the far side, so no skin is left
@@ -55,7 +56,7 @@ export function bodyAt(point, normal) {
   const body = connected(solidBoxes(), ({ s }) => holds(s, under, 0.05));
   if (!body.length) return null;
   const own = body.filter(({ s }) => holds(s, under, 0.05)).at(-1).s;
-  return { layerId: own.layerId, inside: (p) => body.some(({ s }) => holds(s, p, 0.1)) };
+  return { layerId: own.layerId, host: rootOf(own).id, inside: (p) => body.some(({ s }) => holds(s, p, 0.1)) };
 }
 
 // The turn that points a hole's axis along the normal, with its own Y as far up as can be.
@@ -68,7 +69,7 @@ export function turnInto(n) {
 
 // Cuts it, as one undo step. room: mm of material behind the face at the middle; far: the most of it
 // anywhere under the hole; over: how far the material around the middle stands above it.
-export function placeSideHole(kind, size, h, { point, normal, room, far = room, over = 0, layerId }) {
+export function placeSideHole(kind, size, h, { point, normal, room, far = room, over = 0, layerId, host }) {
   const problem = holeProblem(kind, h, room);
   if (problem) return { ok: false, text: problem };
   const through = h.depth === null || h.depth >= room - 1e-6;
@@ -80,7 +81,7 @@ export function placeSideHole(kind, size, h, { point, normal, room, far = room, 
     const c = matMulVec(m, [0, 0, z + thickness / 2]).map((v, i) => v + point[i]);
     const s = { ...p, x: c[0], y: c[1], z: 0, thickness: round(thickness), rotation: spin, tilt: { x, y } };
     const lift = round(c[2] - middleOf(s)[2] - L.base);
-    return { ...s, x: round(c[0]), y: round(c[1]), z: undefined, ownThickness: s.thickness, layerId: L.id, lift };
+    return { ...s, x: round(c[0]), y: round(c[1]), z: undefined, ownThickness: s.thickness, layerId: L.id, lift, ...(host ? { on: host } : {}) };
   }));
   return { ok: true, text: `${name} straight into the face: ${through ? 'all the way through' : `${round(deep)} mm deep`} · Ctrl+Z undoes it` };
 }

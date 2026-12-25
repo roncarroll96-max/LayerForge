@@ -11,6 +11,7 @@ import { bodyAt } from '../core/sideHoles.js';
 import { DEFAULT_FONT, fontAvailable, fontRefFor, listFamilies } from '../text/fonts.js';
 import { effectiveSize, textShapeProps } from '../text/textCommands.js';
 import { createFaceSpots } from './faceSpot.js';
+import { rootOf } from '../core/together.js';
 
 const fmt = (v) => String(Math.round(v * 100) / 100);
 
@@ -58,17 +59,19 @@ export function initText(viewport, { rayFrom, frame, onText, shapeAt, again }) {
     if (!spot) return null;
     if (spot.ball) return { why: 'Text can\'t follow balls and ovals: use a flat, round or sloping face' };
     const point = [spot.x, spot.y, spot.z], normal = spot.side ? spot.normal : [0, 0, spot.down ? 1 : -1];
-    let room, layerId;
+    let room, layerId, host;
     if (spot.side) {
       const body = bodyAt(point, normal);
       room = body ? faces.behind(point, normal, spot.lift, body) : 0;
       layerId = body?.layerId;
+      host = body?.host;
     } else {
       const at = materialAt([spot.x, spot.y], spot.z, spot.down);
       ({ room, shape: { layerId } } = at);
+      host = rootOf(at.shape).id;
     }
     if (!(room > 0.05)) return { why: 'There is nothing to put text on here' };
-    return { point, normal, curve: spot.side ? spot.curve : null, room, layerId, lift: spot.lift, middle: spot.middle };
+    return { point, normal, curve: spot.side ? spot.curve : null, room, layerId, host, lift: spot.lift, middle: spot.middle };
   }
 
   // Does the face go on under all of the text? Looks at its edges.
@@ -200,7 +203,7 @@ export function initText(viewport, { rayFrom, frame, onText, shapeAt, again }) {
       more.addEventListener('click', () => { clear(); again(); });
       panel.append(more);
       note('Changes show at once. Click another place on the model to move it there.');
-    } else note('Click any face to put it there. On a round side it bends along.');
+    } else note('Click any face to put it there. On a round side it bends along, and it goes where the object goes.');
     if (set.style === 'flush') note('It prints in the filament chosen below. Pick another color than the object has.');
     if (set.size < 5) note('Letters this small may not print clearly.', true);
   }

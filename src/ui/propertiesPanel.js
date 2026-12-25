@@ -35,6 +35,7 @@ import {
 } from '../core/nodeCommands.js';
 import { contourCount } from '../core/pathNodes.js';
 import { normalizeAngle } from '../view2d/tools2d.js';
+import { hostOf } from '../core/together.js';
 
 const fmt = (n) => (Math.round(n * 100) / 100).toString();
 
@@ -925,6 +926,7 @@ export function initPropertiesPanel(body, title) {
       { has: threadOf, text: (s) => `threaded, ${fmt(s.thread.pitch)} mm pitch`, off: 'Smooth again', drop: (s) => { delete s.thread; }, where: '3D view' },
       { has: faceTextOf, text: () => 'on a face (shown from above, in its place)', off: 'Lay it flat', drop: (s) => { delete s.onFace; delete s.tilt; delete s.cut; }, where: '3D view with the Text tool' },
       { has: (s) => tiltOf(s) && !faceTextOf(s), text: (s) => `tilted ${fmt(s.tilt.x || 0)}° around X and ${fmt(s.tilt.y || 0)}° around Y (shown from above, in its tilted place)`, off: 'Stand upright', drop: (s) => { delete s.tilt; }, where: '3D view' },
+      { has: (s) => hostOf(s), text: (s) => `on ${hostOf(s).name}, and ${shapes.length > 1 ? 'go' : 'goes'} along with it`, off: 'Let go of it', drop: (s) => { delete s.on; }, where: '3D view' },
       { has: isCutter, text: () => 'a cutter (prints nothing, cuts what it overlaps)', off: 'Print it again', drop: (s) => { delete s.cut; }, where: '3D view' },
       { has: revolveOf, text: (s) => `revolved around its ${({ left: 'left edge', center: 'middle', right: 'right edge' })[s.revolve.axis]}`, off: 'Flat again', drop: (s) => { delete s.revolve; }, where: 'Revolve / Sweep tab' },
       { has: sweepOf, text: (s) => `swept: a ${s.sweep.profile === 'v' ? 'V' : s.sweep.profile === 'half' ? 'half-round' : s.sweep.profile} bar ${fmt(s.sweep.width)} mm wide`, off: 'Flat again', drop: (s) => { delete s.sweep; }, where: 'Revolve / Sweep tab' },

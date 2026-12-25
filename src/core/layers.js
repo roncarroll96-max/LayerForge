@@ -134,13 +134,15 @@ export function layerShown(L) {
 }
 export function isShown(s) {
   const L = layerOf(s);
-  return s.visible && (L ? layerShown(L) : true);
+  return s.visible && (L ? layerShown(L) : true) && (!s.on || goesWith(s, isShown));
 }
+// Holes and text are hidden along with the object they are on.
+const goesWith = (s, shown) => { const host = appState.doc.shapes.find((o) => o.id === s.on); return !host || host.on === s.id || shown(host); };
 export const isLocked = (s) => !!layerOf(s)?.locked;
 // Goes into the 3MF: solo is only a way of looking, so it doesn't leave layers out.
 export function isExported(s) {
   const L = layerOf(s);
-  return s.visible && (L ? L.visible : true);
+  return s.visible && (L ? L.visible : true) && (!s.on || goesWith(s, isExported));
 }
 export const shapesOnLayer = (id, doc = appState.doc) => doc.shapes.filter((s) => s.layerId === id);
 
@@ -237,8 +239,9 @@ export function duplicateLayer(id) {
       if (!groupMap.has(g) && groupMembers(g).every((m) => onLayer.has(m))) groupMap.set(g, newId('g'));
     }
   }
+  const newIds = new Map(src.map((s) => [s.id, newId()]));
   const copies = src.map((s) => ({
-    ...structuredClone(s), id: newId(), name: shapeName(s.name), layerId: copy.id,
+    ...structuredClone(s), id: newIds.get(s.id), ...(s.on ? { on: newIds.get(s.on) || s.on } : {}), name: shapeName(s.name), layerId: copy.id,
     groupId: groupChain(s.groupId).map((g) => groupMap.get(g)).find(Boolean) || null,
   }));
   changeDoc((doc) => {

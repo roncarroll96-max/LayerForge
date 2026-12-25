@@ -5,7 +5,7 @@ import { isShown } from './layers.js';
 
 // [x0, x1, y0, y1, z0, z1] or null.
 export const boxOf = (s) => { const b = solidBBox([s]), [z0, z1] = solidSpan(s); return b && [b.minX, b.maxX, b.minY, b.maxY, z0, z1]; };
-const touch = (a, b) => [0, 2, 4].every((k) => a[k] <= b[k + 1] + 0.01 && b[k] <= a[k + 1] + 0.01);
+export const touch = (a, b) => [0, 2, 4].every((k) => a[k] <= b[k + 1] + 0.01 && b[k] <= a[k + 1] + 0.01);
 
 // Of these [{ s, box }], the ones `start` picks and everything that touches them, and so on.
 export function connected(all, start) {

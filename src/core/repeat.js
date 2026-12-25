@@ -6,6 +6,7 @@
 //             circle to fill, in degrees; turn: the copies turn along with it
 import { addCopySets, selectedShapes, setSelection, updateShapes, beginGesture, endGesture, wholeGroups } from './document.js';
 import { appState } from './appState.js';
+import { withFollowers } from './together.js';
 import { solidBBox } from './geometry.js';
 
 export const MAX_SHAPES = 1000; // made at once: more would bring the app to a crawl
@@ -71,12 +72,12 @@ export function repeatProblem(settings, shapeCount) {
 
 // Makes the copies as one undo step and selects them with the original. Returns a message.
 export function repeatSelected(settings) {
-  const src = selectedShapes();
+  const picked = selectedShapes(), src = withFollowers(picked);
   if (!src.length) return 'Select what to repeat first';
   const problem = repeatProblem(settings, src.length);
   if (problem) return problem;
-  const places = placements(settings, centerOf(src));
-  const ids = src.map((s) => s.id);
+  const places = placements(settings, centerOf(picked));
+  const ids = picked.map((s) => s.id);
   const groups = Object.fromEntries(wholeGroups(src).map((g) => [g, appState.doc.groups[g]]));
   const sets = places.slice(1).map((p) => src.map((s) => ({ ...s, ...placed(s, p) })));
   beginGesture(); // one undo step
@@ -85,7 +86,7 @@ export function repeatSelected(settings) {
     const [{ dx, dy }] = places;
     if (Math.hypot(dx, dy) > 1e-4) updateShapes(ids, (s) => { Object.assign(s, placed(s, places[0])); });
     const copies = addCopySets(sets, groups);
-    setSelection([...ids, ...copies.map((s) => s.id)]);
+    setSelection([...ids, ...appState.selection]);
   } finally {
     endGesture();
   }

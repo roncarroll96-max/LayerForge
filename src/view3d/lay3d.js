@@ -3,6 +3,7 @@ import { appState } from '../core/appState.js';
 import { setSelection, withGroups } from '../core/document.js';
 import { createFaceTint } from './faceTint.js';
 import { cuttersOf, layOnFace } from '../core/transform3d.js';
+import { followersOf, rootOf } from '../core/together.js';
 
 export function initLay(viewport, { rayFrom, frame, shapeAt, onText, done }) {
   const { dom, partsGroup, section } = viewport.internals;
@@ -26,18 +27,18 @@ export function initLay(viewport, { rayFrom, frame, shapeAt, onText, done }) {
 
   function click(e) {
     const hit = hitAt(e);
-    const shape = hit && shapeAt(hit);
+    const shape = hit && rootOf(shapeAt(hit)); // text goes by what it is on
     if (!shape) { onText(hint(), 'Click a flat face of an object that isn\'t locked', true); return; }
     // Everything selected turns together; otherwise the object with its group. Its holes come along.
     const ids = appState.selection.includes(shape.id) ? [...appState.selection] : withGroups([shape.id]);
-    const holes = cuttersOf(ids);
+    const mine = followersOf(ids).map((s) => s.id), holes = cuttersOf(ids).filter((id) => !mine.includes(id));
     const { x, y, z } = hit.normal, k = frame().flip ? -1 : 1;
-    const turned = layOnFace([...ids, ...holes], [x * k, y, z * k]);
+    const turned = layOnFace([...ids, ...mine, ...holes], [x * k, y, z * k]);
     draw(null);
     setSelection([...ids, ...holes]);
     const name = ids.length === 1 ? shape.name : `${ids.length} shapes`;
     if (turned) done();
-    onText(hint(), turned ? `${name} now lies on that face${holes.length ? ', holes and all' : ''} (Ctrl+Z to undo)` : `${name} already lies on that face`);
+    onText(hint(), turned ? `${name} now lies on that face${holes.length + mine.length ? ', holes and all' : ''} (Ctrl+Z to undo)` : `${name} already lies on that face`);
   }
   const hint = () => 'Click the face that should lie on the build plate · Esc leaves';
 

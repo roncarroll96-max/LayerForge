@@ -10,6 +10,7 @@ import {
 } from './geometry.js';
 import { localContours } from './pathNodes.js';
 import { isLocked, isShown, layerById } from './layers.js';
+import { capture } from './together.js';
 import { middleOf } from './transform3d.js';
 
 const MIN = 0.2; // mm: nothing gets thinner than this
@@ -98,6 +99,7 @@ function describe(face, s) {
   return {
     ...face, name: s.name, label: size === null ? null : LABELS[face.kind], size, per: (face.kind === 'grow' ? 2 : 1) * (face.cutter ? -1 : 1),
     start: { ...s }, base: layerById(s.layerId)?.base || 0,
+    before: capture(),
     lifts: new Map(appState.doc.shapes.map((o) => [o.id, o.lift || 0])),
   };
 }
@@ -106,7 +108,7 @@ function describe(face, s) {
 export function sameFace(face) {
   const s = appState.doc.shapes.find((o) => o.id === face.id);
   if (!s) return null;
-  const { start: _s, base: _b, lifts: _o, name: _n, label: _l, size: _z, per: _p, ...keep } = face;
+  const { start: _s, base: _b, before: _f, lifts: _o, name: _n, label: _l, size: _z, per: _p, ...keep } = face;
   const from = face.kind === 'grow' ? { from: (face.from * s.width) / face.start.width } : {};
   return describe({ ...keep, ...from }, s);
 }
@@ -175,7 +177,7 @@ export function pushPull(face, by) {
     // Nothing can start below 0, so the whole design moves up instead: its top is on the plate.
     const up = Math.max(0, -(s.lift + face.base));
     for (const o of doc.shapes) o.lift = round((o === s ? s.lift : face.lifts.get(o.id) ?? o.lift ?? 0) + up);
-  });
+  }, { before: face.before });
   face.next = index;
   return face.cutter ? -d : d;
 }

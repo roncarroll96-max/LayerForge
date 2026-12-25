@@ -68,6 +68,7 @@ function apply(s, { style, depth, angle, props }, spot) {
   s.onFace = { style, ...bend };
   if (style === 'cut') s.cut = true; else delete s.cut;
   if (spot?.layerId && layerById(spot.layerId)) s.layerId = spot.layerId;
+  if (spot) { if (spot.host && spot.host !== s.id) s.on = spot.host; else delete s.on; }
   putOnFace(s, { point: spot?.point || old.point, m });
 }
 
@@ -83,7 +84,7 @@ function check(s, room) {
 }
 
 // Part of the step that placed the text.
-const raise = (up, keep) => { if (up) updateShapes(appState.doc.shapes.filter((o) => o.id !== keep).map((o) => o.id), (o) => { o.lift = round((o.lift || 0) + up); }, { undo: false }); };
+const raise = (up, keep) => { if (up) updateShapes(appState.doc.shapes.filter((o) => o.id !== keep).map((o) => o.id), (o) => { o.lift = round((o.lift || 0) + up); }, { undo: false, own: true }); };
 
 // Puts new text at a spot, or moves and changes an existing one (id). settings: { style, depth, angle,
 // props } with props from textShapeProps. Returns { ok, text, id }.
@@ -105,6 +106,7 @@ export function placeFaceText(settings, spot, id = null) {
       for (const k of ['x', 'y', 'width', 'height', 'rotation', 'lift', 'layerId', 'ownThickness', 'params', 'onFace']) s[k] = made[k];
       if (made.tilt) s.tilt = made.tilt; else delete s.tilt;
       if (made.cut) s.cut = true; else delete s.cut;
+      if (made.on) s.on = made.on; else delete s.on;
     }, spot ? {} : { coalesce: `face-text-${id}` });
   } else {
     const { z: _z, ...rest } = made;

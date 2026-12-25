@@ -135,7 +135,7 @@ export function tiltModels(ids, m, pivot = null) {
       const d = [ctr[0] - pivot[0], ctr[1] - pivot[1], ctr[2] - pivot[2]];
       ctr = [0, 1, 2].map((r) => pivot[r] + m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]);
     }
-    made.set(s.id, { ns, x: ctr[0] + ns.x, y: ctr[1] + ns.y, bottom: ctr[2] + ns.z, oldBottom: s.z });
+    made.set(s.id, { ns, x: ctr[0] + ns.x, y: ctr[1] + ns.y, bottom: ctr[2] + ns.z, oldBottom: s.z, ctr });
   }
   if (!made.size) return 0;
   const all = [...made.values()];
@@ -156,6 +156,7 @@ export function tiltModels(ids, m, pivot = null) {
         ownThickness: r.ns.thickness,
         lift: round(r.bottom - (L?.base || 0)),
         params: r.ns.params,
+        turnedBy: { m, at: [r.ctr[0], r.ctr[1], r.bottom - r.ns.z] },
       };
     });
   });
@@ -233,6 +234,7 @@ export function layOnFace(ids, normal) {
         if (ns) {
           Object.assign(s, { x: to[0] + ns.x, y: to[1] + ns.y, width: ns.width, height: ns.height, rotation: 0, ownThickness: ns.thickness, thickness: ns.thickness, params: ns.params });
           s.z = to[2] + ns.z;
+          s.turnedBy = { m, at: to };
         }
       } else if (!still) {
         const a = turnAngles(matMul(m, fullTurn(s)));
@@ -247,6 +249,7 @@ export function layOnFace(ids, normal) {
     const dz = wayTo(turned.filter((s) => !isCutter(s)));
     for (const s of turned) {
       s.x = round(s.x); s.y = round(s.y);
+      if (s.turnedBy) s.turnedBy.at[2] += dz;
       s.lift = round(s.z + dz - (layerById(s.layerId, doc)?.base || 0));
     }
   });

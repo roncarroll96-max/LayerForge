@@ -222,3 +222,46 @@ export async function vertices(colorId) {
   const { parts } = await cad.buildModel(modelShapes({ forExport: true }), 'export');
   return parts.filter((p) => p.colorId === colorId).flatMap(({ positions: p }) => Array.from({ length: p.length / 3 }, (_, i) => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]));
 }
+
+// ---------- holes and text on an object ----------
+// A hole as the Hole tool cuts it, straight into the face at `point`.
+export async function hole(kind, size, point, normal, h) {
+  const { holeDefaults, materialAt, placeHole } = await import('/src/core/holes.js');
+  const { bodyAt, placeSideHole } = await import('/src/core/sideHoles.js');
+  const all = { ...holeDefaults(kind, size, 0), ...h };
+  if (normal[2] > 0.999 && materialAt(point, point[2], true)?.shape.type !== 'mesh') return placeHole(kind, size, all, point, point[2], true);
+  const { layerId, host } = bodyAt(point, normal);
+  const room = all.depth === null ? 40 : 60;
+  return placeSideHole(kind, size, all, { point, normal, room, layerId, host });
+}
+export async function transform(name, ids, ...args) {
+  const t = await import('/src/core/transform3d.js');
+  if (name === 'layOnFace') { const { followersOf } = await import('/src/core/together.js'); return t.layOnFace([...ids, ...followersOf(ids).map((s) => s.id)], ...args); }
+  if (name === 'tilt') return t.tiltShapes3d(ids, args[0], ids.length > 1 ? [0, 0, 10] : null) + t.tiltModels(ids, args[0], null);
+  return t[name](ids, ...args);
+}
+// Where everything else is, seen from one object: distances to three of the other things' points tell
+// whether they are still arranged in the same way, however they were turned.
+export async function relative() {
+  const { appState } = await import('/src/core/appState.js');
+  const { fullTurn } = await import('/src/core/geometry.js');
+  const { middleOf } = await import('/src/core/transform3d.js');
+  const list = appState.doc.shapes.filter((s) => s.on).map((s) => { const m = middleOf(s), R = fullTurn(s); return [m, m.map((v, i) => v + R[i][2] * 10)]; }).flat();
+  return list.map((p) => list.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])));
+}
+export async function command(name, ids) {
+  const doc = await import('/src/core/document.js'), more = await import('/src/core/shapeCommands.js');
+  doc.setSelection(ids);
+  return void (doc[name] || more[name])();
+}
+export async function repeat(ids, settings) {
+  (await import('/src/core/document.js')).setSelection(ids);
+  return (await import('/src/core/repeat.js')).repeatSelected(settings);
+}
+// Saves the design and reads it again.
+export async function reopen() {
+  const { serializeProject, parseProject } = await import('/src/io/projectFile.js');
+  const { appState } = await import('/src/core/appState.js');
+  const saved = serializeProject(appState.doc);
+  return parseProject(typeof saved === 'string' ? saved : JSON.stringify(saved)).doc.shapes.map((s) => structuredClone(s));
+}

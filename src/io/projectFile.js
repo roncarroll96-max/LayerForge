@@ -89,6 +89,7 @@ export function parseProject(text, fileName = 'Untitled') {
       z: num(s.z, 0),
       thickness: num(s.thickness, DEFAULT_BASE_THICKNESS),
       restsOn: s.restsOn ? String(s.restsOn) : null,
+      ...(s.on ? { on: String(s.on) } : {}),
       layerId: s.layerId ? String(s.layerId) : null,
       ownThickness: Number.isFinite(s.ownThickness) && s.ownThickness > 0 ? s.ownThickness : null,
       lift: num(s.lift, 0),
@@ -141,6 +142,7 @@ export function parseProject(text, fileName = 'Untitled') {
   // Drop links to shapes that didn't load.
   const ids = new Set(shapes.map((s) => s.id));
   for (const s of shapes) if (s.restsOn && !ids.has(s.restsOn)) s.restsOn = null;
+  for (const s of shapes) if (s.on && (!ids.has(s.on) || s.on === s.id)) delete s.on;
 
   const doc = blankDocument();
   doc.name = fileName.replace(/\.lfp$/i, '');

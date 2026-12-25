@@ -15,6 +15,8 @@ import {
 import { createLogger } from './log.js';
 import { makeLayer } from './layers.js';
 import { bestCircle, roundNearCircles, nearCircle, circleRing } from './circles.js';
+import { followersOf } from './together.js';
+import { mirrorShape } from './arrange3d.js';
 
 const log = createLogger('shapeOps');
 
@@ -193,7 +195,7 @@ export function makeCircleSelected() {
         sh.type = 'ellipse';
         sh.x = fc.cx; sh.y = fc.cy; sh.width = 2 * fc.r; sh.height = 2 * fc.r; sh.rotation = 0;
         sh.params = {};
-      });
+      }, { own: true });
       ids.push(s.id);
     } else {
       const rounded = holes.map((h) => { const hc = nearCircle(h, 0.08); return hc ? circleRing(hc.cx, hc.cy, hc.r, -1) : h; });
@@ -260,11 +262,17 @@ export function flipSelected(axis) {
   if (!shapes.length) return 'Text and imported models can\'t be flipped (convert text to a shape first)';
   const b = shapesBBox(shapes);
   const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  // (What is on them is mirrored along; that has to know about 3D.)
+  const picked = new Set(shapes.map((s) => s.id)), layers = new Map(appState.doc.layers.map((l) => [l.id, l]));
+  beginGesture();
   updateShapes(shapes.map((s) => s.id), (sh) => {
     mirrorLocalX(sh);
     if (axis === 'h') { sh.x = 2 * cx - sh.x; sh.rotation = normAngle(-(sh.rotation || 0)); }
     else { sh.y = 2 * cy - sh.y; sh.rotation = normAngle(180 - (sh.rotation || 0)); }
-  });
+  }, { own: true });
+  const on = followersOf(shapes.map((s) => s.id)).filter((s) => !picked.has(s.id));
+  if (on.length) updateShapes(on.map((s) => s.id), (s) => mirrorShape(s, axis === 'h' ? 'x' : 'y', axis === 'h' ? cx : cy, layers), { own: true });
+  endGesture();
   const skipped = all.length - shapes.length;
   return `Flipped ${axis === 'h' ? 'left to right' : 'upside down'}${skipped ? ` · ${skipped} text or model shape(s) left as they are` : ''}`;
 }
@@ -307,10 +315,11 @@ export function offsetSelected(distance, corners, mode) {
 }
 
 // ---------- align and distribute ----------
-// Grouped shapes move as one unit.
+// Grouped shapes move as one unit, and what is on a selected object goes along with it.
 export function selectionUnits() {
-  const units = new Map();
-  for (const s of inStackOrder()) {
+  const units = new Map(), all = inStackOrder(), ids = new Set(all.map((s) => s.id));
+  for (const s of all) {
+    if (ids.has(s.on)) continue;
     const key = topGroupId(s) || s.id;
     if (!units.has(key)) units.set(key, []);
     units.get(key).push(s);
@@ -344,7 +353,7 @@ export function alignSelected(edge, to = appState.alignTo) {
     if (!fixed) return 'Click the item the others should line up to (it becomes the key object), then align again';
     target = fixed.box;
   } else {
-    target = shapesBBox(selectedShapes());
+    target = shapesBBox(selectedShapes().filter((s) => units.some((u) => u.ids.includes(s.id))));
   }
   const moves = new Map();
   for (const u of units) {

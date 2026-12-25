@@ -98,6 +98,10 @@ face-down printing and an exploded 3D view.
   to cut one straight into it (sides, slopes and round sides too); it is a group of cutters. Cutters cut imported models too.
 - **Text (T):** text on any face: raised, cut in, or level with it in its own color. It bends around round
   sides, cones and the insides of tubes, stays editable, and takes its place out of other colors. Not on balls or ovals.
+- **Going along:** a hole or text made with these tools stays on the object it was put on: moving, turning,
+  tilting, mirroring, copying, hiding, deleting or resizing the object takes it along, in 2D too. **Let go of…**
+  in the 3D panel ends that, **Keep on…** starts it for a loose cutter. Resized cones and balls only keep what
+  is on their flat faces in place.
 - **Threads:** any plain circle can carry a screw thread (3D panel; metric or a coarse jar thread, with its own
   pitch); on a cutter it makes a threaded hole, with extra room so printed parts turn. **Bolt, jar…** in the
   Add bar makes bolts, nuts, rods (M5 to M24) and a jar with a screw lid. Hole (H) has a printed-thread kind.

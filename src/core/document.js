@@ -4,6 +4,7 @@ import { appState, setState, blankDocument } from './appState.js';
 import { shapesBBox, hitTest } from './geometry.js';
 import { createLogger } from './log.js';
 import { applyLayers, isShown, isLocked } from './layers.js';
+import { capture, follow, followersOf, withFollowers } from './together.js';
 
 const log = createLogger('document');
 
@@ -126,8 +127,10 @@ export function beginGesture() { gesture = { recorded: false }; }
 export function endGesture() { gesture = null; }
 
 // options.undo = false for changes that shouldn't be undoable; options.coalesce merges rapid
-// repeats (e.g. arrow-key nudges) into one step.
-export function changeDoc(mutator, { dirty = true, undo: recordUndo = true, coalesce } = {}) {
+// repeats (e.g. arrow-key nudges) into one step. Holes and text on an object follow it (together.js);
+// options.own = true: not this time, the change sees to them itself. options.before: what they follow it
+// from (a capture()), for drags that always start over from the same point.
+export function changeDoc(mutator, { dirty = true, undo: recordUndo = true, coalesce, own = false, before } = {}) {
   if (recordUndo) {
     if (gesture) {
       if (!gesture.recorded) { pushUndo(null); gesture.recorded = true; }
@@ -135,8 +138,10 @@ export function changeDoc(mutator, { dirty = true, undo: recordUndo = true, coal
       pushUndo(coalesce);
     }
   }
+  const from = own ? null : before || capture();
   mutator(appState.doc);
   applyLayers(appState.doc); // heights follow the layers
+  if (follow(appState.doc, from)) applyLayers(appState.doc);
   if (dirty) appState.doc.dirty = true;
   setState({ docVersion: appState.docVersion + 1, historyVersion: appState.historyVersion + 1 });
 }
@@ -430,6 +435,10 @@ export function replaceShapes(consumedIds, newShapes) {
     for (const s of doc.shapes) {
       if (!consumed.has(s.id) && consumed.has(s.restsOn)) s.restsOn = newShapes[0]?.id ?? null;
     }
+    // What was on a consumed shape is now on the first new one, and a remade hole stays on its object.
+    const on = new Set(doc.shapes.filter((s) => consumed.has(s.id)).map((s) => s.on));
+    for (const s of doc.shapes) if (!consumed.has(s.id) && consumed.has(s.on)) s.on = newShapes[0]?.id;
+    if (on.size === 1 && !on.has(undefined) && !consumed.has([...on][0])) for (const s of newShapes) s.on = [...on][0];
     const kept = doc.shapes.filter((s) => !consumed.has(s.id));
     const at = index < 0 ? kept.length : doc.shapes.slice(0, index).filter((s) => !consumed.has(s.id)).length;
     kept.splice(at, 0, ...newShapes);
@@ -453,8 +462,9 @@ export function updateShapes(ids, fn, options) {
 }
 
 export function deleteSelected() {
-  const ids = new Set(appState.selection);
-  if (!ids.size) return;
+  if (!appState.selection.length) return;
+  // Its holes and text go with it.
+  const ids = new Set([...appState.selection, ...followersOf(appState.selection).map((s) => s.id)]);
   const heights = resolveHeights();
   changeDoc((doc) => {
     // Shapes sitting on a deleted shape stay at the same height, now on their own.
@@ -507,7 +517,7 @@ export function wholeGroups(src, groups = appState.doc.groups) {
 // Copies every selected shape exactly on top of the original (same place and height); the copies
 // are selected, ready to move.
 export function duplicateSelected() {
-  const src = selectedShapes();
+  const src = withFollowers(selectedShapes());
   if (!src.length) return;
   const groups = Object.fromEntries(wholeGroups(src).map((g) => [g, appState.doc.groups[g]]));
   addCopies(src, groups);
@@ -534,6 +544,7 @@ export function addCopySets(sets, groups) {
       id: idMap.get(s.id),
       name: shapeName(s.name),
       restsOn: idMap.get(s.restsOn) || s.restsOn,
+      ...(s.on ? { on: idMap.get(s.on) || s.on } : {}),
       groupId: mapGroup(s.groupId),
     }));
   });
@@ -542,7 +553,9 @@ export function addCopySets(sets, groups) {
     doc.shapes.push(...copies);
     pruneGroups(doc);
   });
-  setSelection(copies.map((c) => c.id));
+  // (What is on a copy goes along with it, so it needn't be selected.)
+  const made = new Set(copies.map((c) => c.id));
+  setSelection(copies.filter((c) => !made.has(c.on)).map((c) => c.id));
   return copies;
 }
 

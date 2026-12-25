@@ -10,6 +10,7 @@ import { cuttersOf } from './transform3d.js';
 import { modelShapes, printFrame } from '../cad/modelBuilder.js';
 import { cad } from '../cad/cadClient.js';
 import { meshShapeFromTriangles } from '../io/meshShapes.js';
+import { followersOf, withFollowers } from './together.js';
 
 const GAP = 8;     // mm between the pieces
 const PEG_GAP = 4; // mm between loose pegs
@@ -22,7 +23,7 @@ const round = (v) => Math.round(v * 1000) / 1000;
 export function splitTargets({ axis, at }) {
   const { map } = printFrame();
   const k = AXIS[axis], pos = map([at, at, at])[k];
-  const picked = appState.selection.length ? new Set(withGroups(appState.selection)) : null;
+  const picked = appState.selection.length ? new Set(withFollowers(withGroups(appState.selection).map((id) => ({ id }))).map((s) => s.id)) : null;
   const all = solidBoxes((s) => !isLocked(s) && (!picked || picked.has(s.id)));
   return connected(all, ({ box }) => box[k * 2] < pos - 0.01 && box[k * 2 + 1] > pos + 0.01).map((o) => o.s);
 }
@@ -58,7 +59,7 @@ export async function splitAt(cut, pegs, { keepOriginal = true } = {}) {
   if (appState.docVersion !== version) return { ok: false, text: 'The design changed meanwhile: try again' };
 
   const name = splitName(shapes);
-  const gone = new Set([...ids, ...cuttersOf([...ids])]);
+  const gone = new Set([...ids, ...cuttersOf([...ids]), ...followersOf([...ids]).map((s) => s.id)]);
   const others = appState.doc.shapes.filter((s) => isShown(s) && !isCutter(s) && !gone.has(s.id)).map(boxOf).filter(Boolean)
     .map(([x0, x1, y0, y1]) => (frame.flip ? [-x1, -x0, y0, y1] : [x0, x1, y0, y1]));
   const boxes = r.pieces.map(extent);
