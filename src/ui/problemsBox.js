@@ -15,10 +15,11 @@ export function initProblemsBox(host, { showProperties }) {
   list.className = 'problem-list';
   box.append(head, list);
 
-  function select({ id, name }, mode) {
-    if (!getShape(id)) return; // deleted since the last build
-    setSelection([id]);
-    if (!appState.selection.includes(id)) { setStatus(`${name} is on a locked layer: unlock the layer to select it`, true); return; }
+  function select({ id, ids = [id], name }, mode) {
+    const there = ids.filter((i) => getShape(i)); // some may be deleted since the last build
+    if (!there.length) return;
+    setSelection(there);
+    if (!appState.selection.length) { setStatus(`${name}: on a locked layer. Unlock the layer to select it`, true); return; }
     if (mode) setState({ mode });
     showProperties();
   }

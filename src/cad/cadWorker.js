@@ -12,6 +12,7 @@ import {
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
+import { findFloating, meshSlabs } from './floating.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
@@ -874,6 +875,63 @@ function stepItems(kind, it, step, make) {
   return list.map((o) => ({ ...o, s, box, ...(overlap ? { overlap } : {}) }));
 }
 
+// ---------- printing check: floating parts (see floating.js) ----------
+const MAX_LISTED = 10;
+
+// The height slabs a drawn shape fills. Rounded and bevelled edges are left out: they don't change
+// what touches what.
+function shapeSlabs(s, step) {
+  const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
+  if (isProfiled(s)) return stepItems('profile', base, step, () => profiledItems(s, base, step));
+  const shell = shellOf(s);
+  const layers = shell && shellLayers(shell, s.thickness);
+  const list = layers ? stepItems('shell', base, step, () => shellItems(s, base, shell.wall, layers)) : [];
+  return list.length ? list : [{ z0: base.z0, z1: base.z1, pieces: itemPieces({ s }) }];
+}
+
+// Is the shape one connected body?
+const isWhole = (s) => (s.revolveData ? s.revolveData.pieces : s.sweepData ? s.sweepData.rings : itemPieces({ s })).length === 1;
+
+const meshSolid = (key, mesh, z0, z1, count) => meshSlabs(mesh, z0, z1, count, memo(`sections|${key}|${count}`, () => new Map()));
+const stepsIn = (h, most) => Math.max(1, Math.min(most, Math.ceil(h / 0.2)));
+
+// shapes: the drawn, untilted ones that could be built. tilted: [{ s, key, mesh, cut }], already
+// cut. models: imported meshes, which nothing cuts. cutters3d: the tilted cutters.
+function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
+  const solids = [
+    ...shapes.filter((s) => !isCutter(s)).map((s) => ({
+      s, z0: s.z, z1: s.z + s.thickness, box: footprint(s), whole: isWhole(s), slabs: () => shapeSlabs(s, step),
+    })),
+    ...tilted.map(({ s, key, mesh, cut }) => {
+      const { z0, z1, box } = s.tiltData;
+      return { s, z0, z1, box, cut: true, whole: !cut && isWhole(s), slabs: meshSolid(key, mesh, z0, z1, stepsIn(z1 - z0, MAX_STEPS)) };
+    }),
+    // A model counts as one body: its parts often only meet inside each other.
+    ...models.map((m) => {
+      const slabs = meshSolid(`${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
+      // Where a file with holes in its surface gives no cross-section, its outline stands in.
+      const filled = (lo, hi) => slabs(lo, hi).map((sl) => (sl.pieces.length ? sl : { ...sl, pieces: itemPieces({ s: m.s }) }));
+      return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: true, slabs: filled };
+    }),
+  ];
+  const cutters = [
+    ...shapes.filter(isCutter).map((s) => ({ z0: s.z, z1: s.z + s.thickness, box: footprint(s), slabs: () => shapeSlabs(s, step) })),
+    ...cutters3d.map((c) => ({
+      z0: c.z0, z1: c.z1, box: c.box,
+      slabs: meshSolid(`${step}|${c.key}`, memo(`cuttermesh|${step}|${c.key}`, () => meshOf(c.solid, 'preview')), c.z0, c.z1, stepsIn(c.z1 - c.z0, MAX_STEPS)),
+    })),
+  ];
+  if (!solids.length) return [];
+  const found = findFloating(solids, cutters, { memo, listId });
+  const out = found.map(({ s, all }) => ({
+    id: s.id, name: s.name, floating: true,
+    message: all ? 'is floating: nothing connects it to the plate' : 'has a floating part: nothing connects it to the plate',
+  }));
+  if (out.length <= MAX_LISTED) return out;
+  const rest = out.splice(MAX_LISTED - 1);
+  return [...out, { id: rest[0].id, ids: rest.map((p) => p.id), name: `${rest.length} more shapes`, message: 'are floating or have floating parts', floating: true }];
+}
+
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
   const t0 = performance.now();
@@ -1031,6 +1089,7 @@ function buildModel(shapes, quality) {
 
   // Tilted shapes that print: turned into place, then cut by every cutter that reaches them (tilted
   // ones as they are, straight ones made as solids for this).
+  const tiltedMeshes = []; // for the floating parts check
   let straightCutters = null;
   const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && s.type !== 'mesh' && s.thickness > 0).flatMap((s) => {
     try {
@@ -1045,7 +1104,8 @@ function buildModel(shapes, quality) {
     const td = s.tiltData;
     try {
       const cutters = [...cutters3d, ...straightCuts()].filter((c) => reach3d(c, td.box, td.z0, td.z1));
-      const meshes = memo(`tilted|${quality}|${tiltKey(s)}|${cutters.map((c) => c.key)}`, () => {
+      const key = `tilted|${quality}|${tiltKey(s)}|${cutters.map((c) => c.key)}`;
+      const meshes = memo(key, () => {
         const perColor = new Map();
         for (const { colorId, solid } of shapeSolids(s, step).solids) {
           perColor.set(colorId, [...(perColor.get(colorId) || []), meshOf(cutBy(tiltSolid(solid, td), cutters), quality)]);
@@ -1053,6 +1113,7 @@ function buildModel(shapes, quality) {
         return [...perColor].map(([colorId, list]) => ({ colorId, mesh: finish(concatMeshes(list), quality) }));
       });
       for (const { colorId, mesh } of meshes) outputs.push({ colorId, layerId: s.layerId ?? null, mesh });
+      tiltedMeshes.push({ s, key, cut: cutters.length > 0, mesh: concatMeshes(meshes.map(({ mesh: m }) => (m.vertices ? { positions: m.vertices, triangles: m.triangles } : m))) });
       exact++;
       const other = [...items.filter((o) => !o.cutter), ...tilted.filter((o) => o !== s && !isCutter(o)).map((o) => ({ s: o, colorId: o.colorId, box: o.tiltData.box, z0: o.tiltData.z0, z1: o.tiltData.z1 }))]
         .find((o) => o.s !== s && o.colorId !== s.colorId && reach3d(o, td.box, td.z0, td.z1));
@@ -1069,6 +1130,18 @@ function buildModel(shapes, quality) {
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
     outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: mi.triangles } });
   }
+
+  const tFloat = performance.now();
+  try {
+    const lost = new Set(problems.filter((p) => p.message.startsWith('could not be')).map((p) => p.id)); // not in the model
+    problems.push(...floatingProblems({
+      shapes: shapes.filter((s) => s.type !== 'mesh' && !s.tiltData && s.thickness > 0 && !lost.has(s.id)),
+      tilted: tiltedMeshes, models: meshItems, cutters3d, step,
+    }));
+  } catch (err) {
+    log('floating parts check failed:', err?.message || err); // the model itself is fine
+  }
+  const floatMs = Math.round(performance.now() - tFloat);
 
   // Export: one mesh per color (3MF part). Preview: one flat-shaded part per output. Everything
   // handed over is a copy: the page takes the arrays, and the remembered ones stay here.
@@ -1087,7 +1160,7 @@ function buildModel(shapes, quality) {
   for (const [colorId, meshes] of perColor) parts.push({ colorId, ...concatMeshes(meshes) });
   const colors = new Set(parts.map((p) => p.colorId).filter((c) => c !== CUT_ID)).size;
   const buildMs = Math.round(performance.now() - t0);
-  const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
+  const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact), floatMs };
   return { parts, problems, stats: { shapes: new Set([...items, ...meshItems, ...tilted.map((s) => ({ s }))].map((it) => it.s.id)).size, colors, triangles, buildMs, timing } };
 }
 

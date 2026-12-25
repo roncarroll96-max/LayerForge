@@ -134,9 +134,11 @@ export function createPreviewBuilder({ viewport, onResult, onError }) {
       const result = await cad.buildModel(modelShapes(), 'preview');
       viewport.setParts(result.parts, colorHex);
       builtVersion = version;
-      setState({ preview: { status: 'ready', ...result.stats, problems: result.problems } });
+      // With a layer shown alone, what holds its shapes up may just be out of sight.
+      const problems = appState.soloLayerId ? result.problems.filter((p) => !p.floating) : result.problems;
+      setState({ preview: { status: 'ready', ...result.stats, problems } });
       onResult?.(result);
-      log.info('preview built', result.stats, result.problems.length ? result.problems : '');
+      log.info('preview built', result.stats, problems.length ? problems : '');
     } catch (err) {
       log.error('preview failed', err);
       setState({ preview: { ...appState.preview, status: 'error' } });
