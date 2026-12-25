@@ -1,7 +1,7 @@
 // Holes in sides and slopes: the same cutters as holes.js makes, turned to go straight into a face.
 import { addGroupOf } from './document.js';
 import { appState } from './appState.js';
-import { formOf, formScale, fullTurn, hasLine, isCutter, matMulVec, revolveOf, solidHit, solidSpan, sweepOf, turnAngles } from './geometry.js';
+import { formOf, formScale, fullTurn, hasLine, isCutter, matMulVec, revolveOf, solidHit, solidSpan, sweepOf, threadOf, turnAngles } from './geometry.js';
 import { holeName, holeParts, holeProblem } from './holes.js';
 import { isShown, layerById } from './layers.js';
 import { connected, solidBoxes } from './touching.js';
@@ -19,7 +19,7 @@ const back = (R, v) => [0, 1, 2].map((c) => R[0][c] * v[0] + R[1][c] * v[1] + R[
 // place halfway up the object.
 export function roundSurface(point, normal) {
   for (const s of [...appState.doc.shapes].reverse()) {
-    if (s.type !== 'ellipse' || !isShown(s) || hasLine(s) || revolveOf(s)) continue;
+    if (s.type !== 'ellipse' || !isShown(s) || hasLine(s) || revolveOf(s) || threadOf(s)) continue;
     const sw = sweepOf(s);
     if (sw && (sw.profile !== 'square' || Math.abs(s.width - s.height) > 1e-3)) continue;
     const R = fullTurn(s), mid = middleOf(s), p = back(R, sub(point, mid)), n = back(R, normal).map((v) => (isCutter(s) ? -v : v));

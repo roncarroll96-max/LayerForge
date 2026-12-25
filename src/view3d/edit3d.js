@@ -16,7 +16,7 @@ import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js
 import {
   canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped,
   canForm, formOf, canCut, isCutter, revolveOf, sweepOf, solidRings, solidBBox, solidHit,
-  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale,
+  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale, canThread, threadOf,
 } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, setTilt, scaleShapes3d, setLift } from '../core/transform3d.js';
@@ -24,6 +24,8 @@ import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
 import { centerOnPlate, selectionUnits } from '../core/shapeCommands.js';
 import { align3d, canAlign, mirror3d } from '../core/arrange3d.js';
+import { FINE, THREAD_STYLES, threadFor, threadProblem } from '../core/threads.js';
+import { openThreaded } from '../ui/threadDialog.js';
 import { openRepeat } from '../ui/repeatDialog.js';
 import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
@@ -550,9 +552,9 @@ export function initEdit3d(viewport, sidePanel) {
     sidePanel.append(label, rest, center, repeat);
     renderArrange();
     renderTilt(shapes);
-    renderForm(shapes);
-    renderShell(shapes);
-    renderEdges(shapes);
+    // A thread takes the place of these.
+    if (!shapes.some(threadOf)) { renderForm(shapes); renderShell(shapes); renderEdges(shapes); }
+    renderThread(shapes);
     renderCutter(shapes);
   }
 
@@ -719,6 +721,38 @@ export function initEdit3d(viewport, sidePanel) {
     );
     const inside = same((s) => s.width - s.sweep.width);
     note(`${inside === '' ? '' : `Inside Ø ${fmt(inside)} mm. `}More bar shapes are in the Revolve / Sweep tab.`);
+  }
+
+  // ---------- thread ----------
+  function renderThread(shapes) {
+    if (!shapes.every(canThread)) return;
+    sectionHead('Thread');
+    const ids = shapes.map((s) => s.id);
+    const same = (of) => { const v = shapes.map(of); return v.every((x) => x === v[0]) ? v[0] : ''; };
+    const style = same((s) => threadOf(s)?.style || 'none');
+    const labels = { ...(style ? {} : { '': 'Mixed' }), none: 'None', ...THREAD_STYLES };
+    sidePanel.append(pickRow('Thread', 'Winds a screw thread around it. On a cutter it makes a threaded hole', labels, style, (v) => {
+      if (!v) return;
+      const problem = v !== 'none' && shapes.map((s) => threadProblem(threadFor(v, s.width), s.width, s.thickness)).find(Boolean);
+      if (problem) { setStatus(problem, true); renderSidePanel(); return; }
+      updateShapes(ids, (s) => {
+        if (v === 'none') { delete s.thread; return; }
+        s.thread = threadFor(v, s.width, s.thread ? { lead: s.thread.lead } : {});
+        delete s.form; delete s.shell; delete s.edge;
+      });
+      setStatus(v === 'none' ? `${who(shapes)}: smooth again` : `${who(shapes)}: threaded (Ctrl+Z to undo)`);
+    }));
+    if (!style || style === 'none') return;
+    const set = (patch) => {
+      const problem = shapes.map((s) => threadProblem({ ...s.thread, ...patch }, s.width, s.thickness)).find(Boolean);
+      if (problem) { setStatus(problem, true); renderSidePanel(); } else updateShapes(ids, (s) => { s.thread = { ...s.thread, ...patch }; });
+    };
+    sidePanel.append(numRow('Pitch', 'From one turn to the next. Both parts must have the same', same((s) => s.thread.pitch), 'mm', (v) => set({ pitch: v }), { step: '0.25' }));
+    if (shapes.every(isCutter)) sidePanel.append(numRow('Extra room', 'How much wider the hole is than the bolt, on every side. More if it turns too stiffly, less if it wobbles', same((s) => s.thread.room), 'mm', (v) => set({ room: v }), { step: '0.05' }));
+    const problem = shapes.map((s) => threadProblem(s.thread, s.width, s.thickness)).find(Boolean);
+    if (problem) note(problem, true);
+    else if (shapes.some((s) => s.thread.pitch < FINE)) note('A thread this fine seldom prints well.', true);
+    else note('Its width is the outside of the thread. Print it standing up.');
   }
 
   // ---------- cutter ----------
@@ -985,6 +1019,7 @@ export function initEdit3d(viewport, sidePanel) {
       setStatus(`Added ${shape.name} in the middle of the plate · change its size with Scale (R) or in the panel`);
     });
   }
+  document.getElementById('addThreaded').addEventListener('click', openThreaded);
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
     dom.style.cursor = /^(drop|measure|hole|lay|pull)$/.test(appState.tool3d) ? 'crosshair' : '';

@@ -12,6 +12,7 @@ export const loadManifold = () => (ready ??= import('manifold-3d').then(async ({
   return made;
 }).catch((err) => { ready = null; throw err; }));
 export const manifoldReady = () => !!lib;
+export const meshLibrary = () => { if (!lib) throw new Error('the cutting library did not load'); return lib; };
 
 // A closed mesh as one solid body (slabs and parts that touch or overlap are joined); throws if the
 // surface has holes. The caller deletes it.

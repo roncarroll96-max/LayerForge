@@ -206,3 +206,5 @@ export async function pull(point, normal, by) {
   return { name: face.name, label: face.label, size: face.size, went: pushPull(face, by) };
 }
 export const shapesNow = async () => (await import('/src/core/appState.js')).appState.doc.shapes.map((s) => structuredClone(s));
+export const addThreaded = async (kind, sizes) => (await import('/src/core/threadParts.js')).addThreaded(kind, sizes);
+export const threadFor = async (...a) => (await import('/src/core/threads.js')).threadFor(...a);

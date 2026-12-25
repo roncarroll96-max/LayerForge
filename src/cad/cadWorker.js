@@ -8,11 +8,12 @@ import {
 } from 'replicad';
 import {
   localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
-  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter,
+  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter, threadOf,
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
 import { cutterSolid, loadManifold, manifoldReady, solidOf, subtractAll } from './meshCut.js';
+import { meshFrom, placedThread, threadSolid } from './thread.js';
 import { splitMeshes } from './split.js';
 import { findFloating, meshSlabs } from './floating.js';
 import { ShapeUtils, Vector2 } from 'three';
@@ -31,7 +32,7 @@ const listId = createIds();
 //   tiltKey:  the same, turned over by its tilt.
 const flatKey = (s) => (s.flatKey ??= intern(`f|${s.geoKey}|${JSON.stringify([s.noFill, s.stroke, s.x, s.y, s.rotation])}`));
 const solidKey = (s) => (s.solidKey ??= intern(`s|${s.geoKey}|${JSON.stringify([
-  s.noFill, s.stroke, s.thickness, s.edge, s.shell, s.form, s.zFlip, s.revolveData?.pieces, s.revolveData?.angle,
+  s.noFill, s.stroke, s.thickness, s.edge, s.shell, s.form, s.thread, s.cut && !!s.thread, s.zFlip, s.revolveData?.pieces, s.revolveData?.angle,
 ])}`));
 const worldKey = (s) => (s.worldKey ??= intern(`w|${solidKey(s)}|${JSON.stringify([
   s.x, s.y, s.z, s.rotation, s.colorId, s.revolveData?.center, s.revolveData?.start, s.sweepData,
@@ -165,6 +166,11 @@ function previewMesh(shape) {
 // Export meshes are welded (shared corners merged) so slicers see one closed surface.
 function exportMesh(shape) {
   const m = shape.mesh({ tolerance: 0.01, angularTolerance: 0.1 });
+  return welded(m.vertices, m.triangles);
+}
+
+function welded(vertices, triangles) {
+  const m = { vertices, triangles };
   const count = m.vertices.length / 3;
   const remap = new Uint32Array(count);
   const pos = [];
@@ -240,6 +246,39 @@ function flatShaded(pos, tris) {
   for (let i = 0; i < triangles.length; i++) triangles[i] = i;
   return { vertices, normals, triangles };
 }
+
+// Preview of threads and what they cut: smooth where faces meet at a slight angle (round sides), crisp
+// at real edges.
+function smoothShaded({ positions: pos, triangles: tris }) {
+  const out = flatShaded(pos, tris), { vertices: v, normals: n } = out, around = new Map();
+  const id = (i) => `${Math.round(v[i * 3] * 1e3)},${Math.round(v[i * 3 + 1] * 1e3)},${Math.round(v[i * 3 + 2] * 1e3)}`;
+  const area = (t) => { const [a, b, c] = [t * 9, t * 9 + 3, t * 9 + 6], u = [0, 1, 2].map((k) => v[b + k] - v[a + k]), w = [0, 1, 2].map((k) => v[c + k] - v[a + k]); return Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]); };
+  const areas = Float32Array.from({ length: tris.length / 3 }, (_, t) => area(t)), ids = [];
+  for (let i = 0; i < tris.length; i++) { const k = id(i); ids.push(k); const l = around.get(k); if (l) l.push(i); else around.set(k, [i]); }
+  const soft = new Float32Array(n.length);
+  for (let i = 0; i < tris.length; i++) {
+    let x = 0, y = 0, z = 0;
+    for (const j of around.get(ids[i])) {
+      if (n[i * 3] * n[j * 3] + n[i * 3 + 1] * n[j * 3 + 1] + n[i * 3 + 2] * n[j * 3 + 2] < 0.85) continue;
+      const w = areas[Math.floor(j / 3)];
+      x += n[j * 3] * w; y += n[j * 3 + 1] * w; z += n[j * 3 + 2] * w;
+    }
+    const len = Math.hypot(x, y, z);
+    soft.set(len > 1e-12 ? [x / len, y / len, z / len] : [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]], i * 3);
+  }
+  return { ...out, normals: soft };
+}
+
+function meshBox(p) {
+  const b = { minX: Infinity, minY: Infinity, z0: Infinity, maxX: -Infinity, maxY: -Infinity, z1: -Infinity };
+  for (let i = 0; i < p.length; i += 3) {
+    b.minX = Math.min(b.minX, p[i]); b.maxX = Math.max(b.maxX, p[i]);
+    b.minY = Math.min(b.minY, p[i + 1]); b.maxY = Math.max(b.maxY, p[i + 1]);
+    b.z0 = Math.min(b.z0, p[i + 2]); b.z1 = Math.max(b.z1, p[i + 2]);
+  }
+  return b;
+}
+const within = (a, b, m = 0.01) => a.minX > b.minX - m && a.maxX < b.maxX + m && a.minY > b.minY - m && a.maxY < b.maxY + m;
 
 // ---------- overlapping shapes: trimmed in 2D, height band by height band ----------
 // Where shapes overlap, the one higher in the stack wins. Doing that with exact 3D booleans
@@ -429,7 +468,8 @@ function cutSlab(pieces, z0, z1, cuts, quality) {
 const cutBy = (solid, cutters) => cutters.reduce((out, c) => out.cut(c.solid, { simplify: false }), solid);
 
 // An indexed mesh as the build hands it over: as it is for export, flat-shaded for the preview.
-const finish = (mesh, quality) => (quality === 'export' ? mesh : flatShaded(mesh.positions, mesh.triangles));
+// (indexed: how its corners were connected, for cutting it further. Slabs that touch share corners.)
+const finish = (mesh, quality) => (quality === 'export' ? mesh : { ...flatShaded(mesh.positions, mesh.triangles), indexed: mesh });
 
 const partsOf = (s) => memo(`parts|${flatKey(s)}|${s.colorId}`, () => shapeParts(s));
 
@@ -714,7 +754,7 @@ function profiledExact(s) {
 function meshOf(solid, quality) {
   if (quality === 'export') return exportMesh(solid);
   const m = previewMesh(solid);
-  return { positions: m.vertices, triangles: m.triangles };
+  return welded(m.vertices, m.triangles);
 }
 
 // A rotation matrix (rows) as an axis and an angle in degrees.
@@ -910,7 +950,7 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
     }),
     // An uncut model counts as one body: its parts often only meet inside each other.
     ...models.filter((m) => m.triangles.length).map((m) => {
-      const slabs = meshSolid(m.cutKey || `${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
+      const slabs = meshSolid(m.cutKey || m.key || `${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
       // Where a file with holes in its surface gives no cross-section, its outline stands in.
       const filled = (lo, hi) => slabs(lo, hi).map((sl) => (sl.pieces.length ? sl : { ...sl, pieces: itemPieces({ s: m.s }) }));
       return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: !m.cutKey, slabs: m.cutKey ? slabs : filled };
@@ -934,9 +974,9 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
   return [...out, { id: rest[0].id, ids: rest.map((p) => p.id), name: `${rest.length} more shapes`, message: 'are floating or have floating parts', floating: true }];
 }
 
-// Models that something cuts need the mesh library; without it they stay whole, with a warning.
+// Threads need the mesh library, and so do models that something cuts; without it there is a warning.
 async function prepare(shapes) {
-  if (shapes.some((s) => s.type === 'mesh') && shapes.some(isCutter)) await loadManifold().catch((err) => log('mesh library:', err?.message || err));
+  if (shapes.some(threadOf) || (shapes.some((s) => s.type === 'mesh') && shapes.some(isCutter))) await loadManifold().catch((err) => log('mesh library:', err?.message || err));
 }
 
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
@@ -946,6 +986,7 @@ function buildModel(shapes, quality) {
   const items = [];
   const meshItems = [];
   const tilted = [];
+  const threaded = []; // printed threads and threaded holes: meshes, like imported models
   const step = EDGE_STEP[quality] || EDGE_STEP.preview;
 
   for (const s of shapes) {
@@ -957,6 +998,7 @@ function buildModel(shapes, quality) {
       continue;
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
+    if (threadOf(s)) { threaded.push(s); continue; }
     if (s.tiltData) { tilted.push(s); continue; }
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
     if (isProfiled(s)) {
@@ -1098,7 +1140,7 @@ function buildModel(shapes, quality) {
   // ones as they are, straight ones made as solids for this).
   const tiltedMeshes = []; // for the floating parts check
   let straightCutters = null;
-  const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && s.type !== 'mesh' && s.thickness > 0).flatMap((s) => {
+  const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && !threadOf(s) && s.thickness > 0).flatMap((s) => {
     try {
       return memo(`straightcut|${step}|${worldKey(s)}`, () => shapeSolids(s, step).solids)
         .map(({ solid }, i) => ({ key: `${worldKey(s)}.${i}`, s, solid, box: footprint(s), z0: s.z, z1: s.z + s.thickness }));
@@ -1132,14 +1174,32 @@ function buildModel(shapes, quality) {
     }
   }
 
+  // Threads: printed ones are cut and added like models, threaded holes are cut last (below).
+  const threadCuts = [];
+  for (const s of threaded) {
+    try {
+      const own = memo(`thread|${quality}|${JSON.stringify([s.thread, s.width, s.thickness, !!s.cut])}`, () => ({ solid: threadSolid(s, quality) })).solid;
+      const key = `threadat|${quality}|${tiltKey(s)}`;
+      const made = memo(key, () => { const solid = placedThread(s, own); return { solid, mesh: meshFrom(solid) }; });
+      const td = s.tiltData, at = td ? { box: td.box, z0: td.z0, z1: td.z1 } : { box: footprint(s), z0: s.z, z1: s.z + s.thickness };
+      if (!isCutter(s)) { meshItems.push({ s, colorId: s.colorId, thread: made.solid, key, ...made.mesh, ...at }); continue; }
+      const M = 1; // the extra room makes it a little wider than the shape
+      threadCuts.push({ key, s, solid: made.solid, box: { minX: at.box.minX - M, minY: at.box.minY - M, maxX: at.box.maxX + M, maxY: at.box.maxY + M }, z0: at.z0 - M, z1: at.z1 + M });
+      if (quality !== 'export') outputs.push({ colorId: CUT_ID, layerId: s.layerId ?? null, mesh: memo(`${key}|ghost`, () => smoothShaded(made.mesh)) });
+    } catch (err) {
+      problems.push({ id: s.id, name: s.name, message: `could not be made a thread: ${err.message || 'its sizes don\'t fit'}` });
+    }
+  }
+
   // Imported meshes: cut by every cutter that reaches them, otherwise added as they are. They aren't trimmed against other colors yet.
   for (const mi of meshItems) {
+    const own = mi.key || `${worldKey(mi.s)}|${!!mi.s.flip}`;
     const by = [...cutters3d, ...straightCuts()].filter((c) => reach3d(c, mi.box, mi.z0, mi.z1));
     if (by.length) {
-      const own = `${worldKey(mi.s)}|${!!mi.s.flip}`, key = `modelcut|${own}|${by.map((c) => c.key)}`;
+      const key = `modelcut|${own}|${by.map((c) => c.key)}`;
       try {
         if (!manifoldReady()) throw new Error('the cutting library did not load');
-        const cut = memo(key, () => subtractAll(memo(`modelsolid|${own}`, () => ({ solid: solidOf(mi) })).solid, by.map((c) => memo(`modelcutter|${c.key}`, () => ({
+        const cut = memo(key, () => subtractAll(mi.thread || memo(`modelsolid|${own}`, () => ({ solid: solidOf(mi) })).solid, by.map((c) => memo(`modelcutter|${c.key}`, () => ({
           solid: cutterSolid(meshOf(c.solid, 'export'), c.s.tiltData ? c.s.tiltData.m.map((row) => row[2]) : [0, 0, 1]),
         })).solid)));
         Object.assign(mi, cut, { cutKey: key });
@@ -1149,15 +1209,42 @@ function buildModel(shapes, quality) {
     }
     if (!mi.triangles.length) continue;
     const other = [...items, ...meshItems].find((o) => o !== mi && !o.cutter && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
-    if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
-    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: mi.triangles } });
+    // A bolt in its hole stands inside the outline of what the hole is in.
+    const inHole = other && mi.thread && shapes.some((c) => isCutter(c) && within(mi.box, c.tiltData?.box || footprint(c)));
+    if (other && !inHole) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: ${mi.thread ? 'threads' : 'models'} aren't trimmed yet, so the slicer decides the color where they overlap` });
+    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: mi.thread && quality !== 'export' ? memo(`${own}|${mi.cutKey || ''}|shown`, () => smoothShaded({ positions: mi.positions, triangles: mi.triangles })) : { positions: mi.positions, triangles: mi.triangles } });
+  }
+
+  // Threaded holes: out of everything they reach, whatever it is.
+  if (threadCuts.length) {
+    const failed = new Set();
+    for (const o of outputs) {
+      if (o.colorId === CUT_ID) continue;
+      const positions = o.mesh.positions || o.mesh.vertices, b = memo(`box|${listId(positions)}`, () => meshBox(positions), 2);
+      const by = threadCuts.filter((c) => reach3d(c, b, b.z0, b.z1));
+      if (!by.length) continue;
+      try {
+        o.mesh = memo(`threadcut|${listId(positions)}|${by.map((c) => c.key)}`, () => {
+          const whole = solidOf(o.mesh.indexed || (o.mesh.positions ? o.mesh : welded(o.mesh.vertices, o.mesh.triangles)));
+          try {
+            const cut = subtractAll(whole, by.map((c) => c.solid));
+            return quality === 'export' ? cut : smoothShaded(cut);
+          } finally { whole.delete(); }
+        }, 3);
+      } catch (err) {
+        for (const c of by) failed.add(c);
+        log('threaded hole failed:', err?.message || err);
+      }
+    }
+    for (const { s } of failed) problems.push({ id: s.id, name: s.name, message: 'can\'t be cut into everything it reaches: a model there may have holes in its surface' });
+    for (let i = outputs.length - 1; i >= 0; i--) if (!outputs[i].mesh.triangles.length) outputs.splice(i, 1);
   }
 
   const tFloat = performance.now();
   try {
     const lost = new Set(problems.filter((p) => p.message.startsWith('could not be')).map((p) => p.id)); // not in the model
     problems.push(...floatingProblems({
-      shapes: shapes.filter((s) => s.type !== 'mesh' && !s.tiltData && s.thickness > 0 && !lost.has(s.id)),
+      shapes: shapes.filter((s) => s.type !== 'mesh' && !s.tiltData && !(threadOf(s) && !isCutter(s)) && s.thickness > 0 && !lost.has(s.id)),
       tilted: tiltedMeshes, models: meshItems, cutters3d, step,
     }));
   } catch (err) {

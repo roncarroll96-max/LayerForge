@@ -6,6 +6,7 @@
 // holes come out a little small. Heads: ISO 4762 (socket) and ISO 10642 (countersunk, 90°, its full
 // width at the sharp edge). Nuts: ISO 4032. Inserts: the hole for common heat-set brass inserts,
 // used as it is; makers differ, so the numbers can be changed.
+import { METRIC, nominal, threadProblem, usualRoom } from './threads.js';
 import { appState } from './appState.js';
 import { addGroupOf } from './document.js';
 import { isCutter, solidHit, solidSpan, tiltOf } from './geometry.js';
@@ -20,6 +21,7 @@ const SCREWS = {
   M6: { hole: 6.4, cap: 10, sunk: 13.4, nut: 10, nutHigh: 5.2, insert: 8, insertDeep: 13.7 },
   M8: { hole: 8.4, cap: 13, sunk: 17.9, nut: 13, nutHigh: 6.8, insert: 9.7, insertDeep: 13.7 },
 };
+const THREADED = Object.keys(METRIC);
 const MAGNETS = { '5 × 2': [5, 2], '6 × 2': [6, 2], '6 × 3': [6, 3], '8 × 2': [8, 2], '8 × 3': [8, 3], '10 × 2': [10, 2], '10 × 3': [10, 3], '12 × 3': [12, 3] };
 
 // What each kind asks for. sizes: the ready-made ones; fields: the numbers that can be changed.
@@ -30,6 +32,7 @@ export const HOLE_KINDS = {
   countersink: { label: 'Screw, countersunk (flat head)', sizes: Object.keys(SCREWS), fields: ['diameter', 'head', 'depth'] },
   nut: { label: 'Screw with a nut pocket', sizes: Object.keys(SCREWS), fields: ['diameter', 'head', 'headDeep', 'depth'] },
   magnet: { label: 'Magnet pocket', sizes: Object.keys(MAGNETS), fields: ['diameter', 'depth'] },
+  thread: { label: 'Threaded hole (printed thread)', sizes: THREADED, fields: ['diameter', 'pitch', 'room', 'depth'] },
   insert: { label: 'Heat-set insert', sizes: Object.keys(SCREWS), fields: ['diameter', 'depth'] },
 };
 
@@ -41,6 +44,7 @@ export function holeDefaults(kind, size, room = 0.2) {
   const r = (v) => round(v + room);
   if (kind === 'plain') return { diameter: 5, depth: null };
   if (kind === 'magnet') { const [d, h] = MAGNETS[size]; return { diameter: r(d), depth: r(h) }; }
+  if (kind === 'thread') { const d = nominal(size), [pitch] = METRIC[size]; return { diameter: d, pitch, room: usualRoom(pitch), depth: null }; }
   const s = SCREWS[size];
   if (kind === 'insert') return { diameter: s.insert, depth: s.insertDeep };
   const d = { diameter: r(s.hole), depth: null };
@@ -57,8 +61,9 @@ export const headDepth = (kind, h) => (kind === 'countersink' ? round((h.head - 
 export function holeProblem(kind, h, room = Infinity) {
   for (const f of HOLE_KINDS[kind].fields) {
     if (f === 'depth' && h.depth === null) continue;
-    if (!(h[f] > 0)) return 'Every size must be more than 0 mm';
+    if (f !== 'room' && !(h[f] > 0)) return 'Every size must be more than 0 mm';
   }
+  if (kind === 'thread') return threadProblem({ style: 'metric', pitch: h.pitch, room: h.room }, h.diameter, Math.min(h.depth ?? Infinity, room));
   const wide = headDepth(kind, h);
   if (HOLE_KINDS[kind].fields.includes('head')) {
     if (h.head <= h.diameter) return `The ${kind === 'nut' ? 'nut' : 'head'} must be wider than the hole`;
@@ -75,6 +80,8 @@ export function holeParts(kind, h, { x, y, z, down, deep, over = 0 }) {
     type, x: round(x), y: round(y), width: round(width), height: round(height), z: down ? z - t : z, thickness: t + over, cut: true, params: {}, ...more,
   });
   const parts = [part('ellipse', h.diameter, h.diameter, deep, { name: 'Hole' })];
+  // Through: both ends open gently. Otherwise only the one it starts from.
+  if (kind === 'thread') Object.assign(parts[0], { name: 'Thread', thread: { style: 'metric', pitch: h.pitch, room: h.room, lead: h.depth === null ? 'both' : down ? 'top' : 'bottom' } });
   const t = headDepth(kind, h);
   if (kind === 'counterbore') parts.push(part('ellipse', h.head, h.head, t, { name: 'Head' }));
   if (kind === 'countersink') {
@@ -104,7 +111,7 @@ export function materialAt([x, y], z, down) {
 
 export const holeName = (kind, size) => ({
   plain: 'Hole', screw: `${size} screw hole`, counterbore: `${size} screw hole`, countersink: `${size} countersunk hole`,
-  nut: `${size} nut pocket`, magnet: `${size} magnet pocket`, insert: `${size} insert hole`,
+  nut: `${size} nut pocket`, magnet: `${size} magnet pocket`, insert: `${size} insert hole`, thread: `${size} threaded hole`,
 }[kind]);
 
 // Cuts a hole at [x, y] into the face at height z, as one undo step. Returns a message, and

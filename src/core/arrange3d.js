@@ -3,7 +3,7 @@
 import { appState } from './appState.js';
 import { addCopies, beginGesture, changeDoc, endGesture, selectedShapes, setSelection, updateShapes, wholeGroups } from './document.js';
 import { keyUnit, mirrorLocalX, selectionUnits } from './shapeCommands.js';
-import { formOf, fullTurn, isCutter, matMul, revolveOf, rotZ, solidBBox, solidSpan, sweepOf, turnAngles } from './geometry.js';
+import { formOf, fullTurn, isCutter, matMul, revolveOf, rotZ, solidBBox, solidSpan, sweepOf, threadOf, turnAngles } from './geometry.js';
 import { getMesh } from './meshStore.js';
 import { meshShapeFromTriangles } from '../io/meshShapes.js';
 
@@ -102,6 +102,7 @@ function mirrorShape(s, axis, at, layers) {
   } else if (axis === 'z' && turnsOver(s)) {
     if (s.shell) s.shell = { ...s.shell, open: SWAP[s.shell.open] || s.shell.open };
     if (s.edge) s.edge = { ...s.edge, where: SWAP[s.edge.where] || s.edge.where };
+    if (threadOf(s)) s.thread = { ...s.thread, lead: SWAP[s.thread.lead] || s.thread.lead };
     const f = formOf(s);
     if (f?.kind === 'taper') {
       // The top becomes the bottom, which is what the outline is the size of.

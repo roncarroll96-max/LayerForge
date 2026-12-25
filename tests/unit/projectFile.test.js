@@ -12,6 +12,7 @@ test('a saved project opens the same', () => {
     shape('a', { params: { cornerRadius: 3 }, edge: { kind: 'fillet', size: 0.5, where: 'top' }, rotation: 15 }),
     shape('b', { layer: 1, lift: 1, ownThickness: 4, tilt: { x: 10, y: 0 }, groupId: 'g', colorId: 'red' }),
     shape('c', { layer: 1, type: 'region', params: { pieces: [{ outer: square, holes: [square.map(([x, y]) => [x / 2, y / 2])] }] } }),
+    shape('t', { type: 'ellipse', cut: true, thread: { style: 'jar', pitch: 3, room: 0.2, lead: 'top' } }),
     shape('d', { cut: true, groupId: 'g', stroke: { width: 1, colorId: 'black', align: 'inside', join: 'round' } }),
   ], { layers: [[2], [1, { inlay: true }]], groups: { g: { name: 'G', parentId: null } } });
   appState.doc.faceDown = true;

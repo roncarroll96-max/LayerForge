@@ -4,7 +4,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
 import { isShown, isExported, layerShown } from '../core/layers.js';
 import { shapePieces, outlinePieces } from '../core/shapeOps.js';
-import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, tiltData, solidSpan } from '../core/geometry.js';
+import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, threadOf, tiltData, solidSpan } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createMemo, createIds } from './buildCache.js';
@@ -74,7 +74,7 @@ function faceDown(s, total) {
   if (s.shell) s = { ...s, shell: { ...s.shell, open: { top: 'bottom', bottom: 'top' }[s.shell.open] || s.shell.open } };
   if (s.edge) s = { ...s, edge: { ...s.edge, where: { top: 'bottom', bottom: 'top' }[s.edge.where] || s.edge.where } };
   // Turned over, profiles run top to bottom, and the design is mirrored left to right.
-  if (formOf(s)) s = { ...s, zFlip: true };
+  if (formOf(s) || threadOf(s)) s = { ...s, zFlip: true };
   if (s.revolveData) {
     const rd = s.revolveData;
     s = {

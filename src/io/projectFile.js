@@ -116,6 +116,12 @@ export function parseProject(text, fileName = 'Untitled') {
       ...(s.form && ['taper', 'sphere', 'dome'].includes(s.form.kind) ? {
         form: { kind: s.form.kind, ...(s.form.kind === 'taper' ? { top: Math.min(10, Math.max(0, num(s.form.top, 0))) } : {}) },
       } : {}),
+      ...(s.thread && s.thread.pitch > 0 && Number.isFinite(s.thread.pitch) ? {
+        thread: {
+          style: s.thread.style === 'jar' ? 'jar' : 'metric', pitch: s.thread.pitch, room: Math.max(0, num(s.thread.room, 0)),
+          lead: ['top', 'bottom', 'none'].includes(s.thread.lead) ? s.thread.lead : 'both',
+        },
+      } : {}),
       ...(s.cut ? { cut: true } : {}),
       ...(s.tilt && (Number.isFinite(s.tilt.x) || Number.isFinite(s.tilt.y)) ? { tilt: { x: num(s.tilt.x, 0), y: num(s.tilt.y, 0) } } : {}),
       ...(s.revolve ? {

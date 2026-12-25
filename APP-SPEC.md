@@ -96,6 +96,10 @@ face-down printing and an exploded 3D view.
 - **Hole (H):** ready-made holes (plain, screw, sunk socket head, countersunk, nut pocket, magnet,
   heat-set insert) with sizes from M2 to M8 and some extra room for printing. Click any face
   to cut one straight into it (sides, slopes and round sides too); it is a group of cutters. Cutters cut imported models too.
+- **Threads:** any plain circle can carry a screw thread (3D panel; metric or a coarse jar thread, with its own
+  pitch); on a cutter it makes a threaded hole, with extra room so printed parts turn. **Bolt, jar…** in the
+  Add bar makes bolts, nuts, rods (M5 to M24) and a jar with a screw lid. Hole (H) has a printed-thread kind.
+  Threads aren't trimmed against other colors.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
   distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
   across. Esc clears, then leaves the tool.

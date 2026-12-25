@@ -43,6 +43,7 @@ export function copyStyle(from, to) {
   if (shellOf(from)) to.shell = { ...from.shell }; else delete to.shell;
   if (edgeOf(from)) to.edge = { ...from.edge }; else delete to.edge;
   if (formOf(from)) to.form = { ...from.form }; else delete to.form;
+  if (threadOf(from)) to.thread = { ...from.thread }; else delete to.thread;
   if (isCutter(from)) to.cut = true; else delete to.cut;
   return to;
 }
@@ -140,6 +141,12 @@ export function revolveData(s) {
   const angle = Math.min(360, Math.max(1, Number(rv.angle) || 360));
   return { center: toWorld(s, [ax, 0]), start: s.rotation || 0, angle, pieces, rmax };
 }
+
+// ---------- threads ----------
+// shape.thread = { style, pitch, room, lead } winds a screw thread around a plain circle (see
+// threads.js). It takes the place of a form, shell or rounded edge.
+export const canThread = (s) => s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-3 && !s.noFill && !hasLine(s) && !revolveOf(s) && !sweepOf(s);
+export const threadOf = (s) => (s.thread?.pitch > 0 && canThread(s) ? s.thread : null);
 
 // ---------- sweep ----------
 // shape.sweep = { profile: 'round' | 'half' | 'square' | 'v', width }: a bar of that cross-section

@@ -1,0 +1,83 @@
+// Ready-made threaded parts: bolts, nuts, rods, and a jar with a screw lid. They are groups of ordinary
+// shapes with threads (see threads.js).
+import { appState } from './appState.js';
+import { addGroupOf, beginGesture, endGesture, setSelection } from './document.js';
+import { activeLayer } from './layers.js';
+import { METRIC, PROFILE, nominal, threadProblem, usualPitch } from './threads.js';
+
+const round = (v) => Math.round(v * 1000) / 1000;
+const hexagon = (flats) => ({ type: 'polygon', width: flats, height: round(flats / Math.cos(Math.PI / 6)), params: { sides: 6 } });
+const circle = (d) => ({ type: 'ellipse', width: round(d), height: round(d), params: {} });
+const PAST = 0.1; // mm a hole sticks out of the faces it goes through
+
+export const MAKE = {
+  bolt: { label: 'Bolt', fields: ['size', 'length'] },
+  nut: { label: 'Nut', fields: ['size', 'room'] },
+  pair: { label: 'Bolt and nut', fields: ['size', 'length', 'room'] },
+  rod: { label: 'Threaded rod', fields: ['size', 'length'] },
+  jar: { label: 'Jar with a screw lid', fields: ['inside', 'height', 'wall', 'room'] },
+};
+
+export function makeProblem(kind, o) {
+  for (const f of MAKE[kind].fields) if (f !== 'size' && f !== 'room' && !(o[f] > 0)) return 'Every size must be more than 0 mm';
+  if (MAKE[kind].fields.includes('room') && !(o.room >= 0)) return 'The extra room can\'t be less than 0 mm';
+  if (kind !== 'jar') return MAKE[kind].fields.includes('length') ? threadProblem({ style: 'metric', pitch: METRIC[o.size][0], room: 0 }, nominal(o.size), o.length) : '';
+  if (o.wall < 0.8) return 'The wall must be at least 0.8 mm';
+  if (o.inside < 8) return 'The inside must be at least 8 mm wide';
+  const { neck } = jarSizes(o);
+  return o.height < neck + o.wall + 3 ? `The jar must be at least ${Math.ceil(neck + o.wall + 3)} mm high to fit its thread` : '';
+}
+
+// thread: the neck's outside; neck: its height; outside: of the jar and the lid alike.
+function jarSizes({ inside, wall, room }) {
+  const pitch = usualPitch('jar', inside), thread = inside + 2 * (wall + PROFILE.jar.depth * pitch);
+  return { pitch, thread, neck: Math.max(8, pitch * 2.75), outside: thread + 2 * (room + wall) };
+}
+
+// The parts as groups: [{ name, x, parts: [{ …shape, z, thickness }] }], standing on the plate.
+export function makeParts(kind, o) {
+  if (kind === 'jar') {
+    const { pitch, thread, neck, outside } = jarSizes(o), t = { style: 'jar', pitch, room: o.room };
+    const lid = neck + 0.5, x = outside / 2 + 3; // the lid is a little deeper, so it closes on the shoulder
+    return [
+      { name: 'Jar', x: -x, parts: [
+        { ...circle(outside), name: 'Body', z: 0, thickness: o.height - neck },
+        { ...circle(thread), name: 'Neck', z: o.height - neck, thickness: neck, thread: { ...t, room: 0, lead: 'top' } },
+        { ...circle(o.inside), name: 'Inside', z: o.wall, thickness: o.height - o.wall + PAST, cut: true },
+      ] },
+      { name: 'Lid', x, parts: [
+        { ...circle(outside), name: 'Lid', z: 0, thickness: o.wall + lid },
+        { ...circle(thread), name: 'Thread', z: o.wall, thickness: lid + PAST, cut: true, thread: { ...t, lead: 'top' } },
+      ] },
+    ];
+  }
+  const d = nominal(o.size), [pitch, flats, nutHigh, headHigh] = METRIC[o.size], t = { style: 'metric', pitch, room: 0, lead: 'both' };
+  if (kind === 'rod') return [{ name: `${o.size} rod`, x: 0, parts: [{ ...circle(d), name: 'Rod', z: 0, thickness: o.length, thread: t }] }];
+  const bolt = { name: `${o.size} × ${round(o.length)} bolt`, x: 0, parts: [
+    { ...hexagon(flats), name: 'Head', z: 0, thickness: headHigh },
+    { ...circle(d), name: 'Shank', z: headHigh, thickness: o.length, thread: { ...t, lead: 'top' } },
+  ] };
+  const nut = { name: `${o.size} nut`, x: 0, parts: [
+    { ...hexagon(flats), name: 'Nut', z: 0, thickness: nutHigh },
+    { ...circle(d), name: 'Thread', z: -PAST, thickness: nutHigh + 2 * PAST, cut: true, thread: { ...t, room: o.room } },
+  ] };
+  if (kind === 'bolt') return [bolt];
+  if (kind === 'nut') return [nut];
+  return [{ ...bolt, x: -(flats / 2 + 3) }, { ...nut, x: flats / 2 + 3 }];
+}
+
+// Adds them in the middle of the plate, as one undo step. Returns a message.
+export function addThreaded(kind, o) {
+  const active = activeLayer(), L = active && !active.inlay && !active.locked ? active : appState.doc.layers[0];
+  const groups = makeParts(kind, o), made = [];
+  beginGesture();
+  try {
+    for (const { name, x, parts } of groups) {
+      made.push(...addGroupOf(name, parts.map(({ z, thickness, ...p }) => ({
+        ...p, x: round(x), y: 0, thickness: round(thickness), ownThickness: round(thickness), layerId: L.id, lift: round(z - (L.base || 0)), // (a new project has no heights yet)
+      }))));
+    }
+  } finally { endGesture(); }
+  setSelection(made.map((s) => s.id));
+  return `Added ${groups.map((g) => g.name).join(' and ')} in the middle of the plate · Ctrl+Z undoes it`;
+}

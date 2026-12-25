@@ -7,6 +7,7 @@ import { isShown } from '../core/layers.js';
 import { isCutter, solidBBox } from '../core/geometry.js';
 import { faceAt, sideMiddle } from '../core/pushPull.js';
 import { bodyAt, placeSideHole, roundSurface, turnInto } from '../core/sideHoles.js';
+import { FINE } from '../core/threads.js';
 import { HOLE_KINDS, holeDefaults, holeProblem, materialAt, placeHole } from '../core/holes.js';
 
 const CATCH = 9; // px: how near the middle of an object catches
@@ -161,6 +162,8 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
     head: ['Head Ø', 'How wide the part for the head is'],
     headDeep: ['Head depth', 'How deep the head goes in'],
     depth: ['Depth', 'How deep the hole goes'],
+    pitch: ['Pitch', 'From one turn of the thread to the next. The bolt must have the same'],
+    room: ['Extra room', 'How much wider the hole is than the bolt, on every side. More if it turns too stiffly, less if it wobbles'],
   };
   function render(panel, { sectionHead, note, pickRow, numRow, again }) {
     sectionHead('Hole');
@@ -168,20 +171,20 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
     panel.append(pickRow('For', 'What goes in the hole', Object.fromEntries(Object.entries(HOLE_KINDS).map(([k, v]) => [k, v.label])), kind, (v) => {
       kind = v;
       const sizes = HOLE_KINDS[kind].sizes;
-      if (sizes && !sizes.includes(size)) size = kind === 'magnet' ? '6 × 2' : 'M3';
+      if (sizes && !sizes.includes(size)) size = kind === 'magnet' ? '6 × 2' : kind === 'thread' ? 'M8' : 'M3';
       reset();
     }));
     const { sizes, fields } = HOLE_KINDS[kind];
     if (sizes) {
       panel.append(pickRow('Size', kind === 'magnet' ? 'The magnet: width × height in mm' : 'The screw\'s thread', Object.fromEntries(sizes.map((s) => [s, kind === 'magnet' ? `${s} mm` : s])), size, (v) => { size = v; reset(); }));
-      if (kind !== 'insert') {
+      if (!fields.includes('room') && kind !== 'insert') {
         panel.append(numRow('Extra room', 'Added to every size, because printed holes come out a little small. More for a looser fit.', room, 'mm', (v) => { room = Math.max(0, v); reset(); }, { step: '0.05' }));
       }
     }
     for (const f of fields) {
       if (f === 'depth') continue;
       const [label, title] = kind === 'nut' && f === 'head' ? ['Nut width', 'Across its flat sides'] : kind === 'nut' && f === 'headDeep' ? ['Nut depth', 'How deep the nut goes in'] : FIELDS[f];
-      panel.append(numRow(label, title, hole[f], 'mm', (v) => { hole[f] = v; again(); }, { step: '0.1' }));
+      panel.append(numRow(label, title, hole[f], 'mm', (v) => { hole[f] = v; again(); }, { step: f === 'room' ? '0.05' : '0.1' }));
     }
     const through = Object.assign(document.createElement('input'), { type: 'checkbox', checked: hole.depth === null });
     through.addEventListener('change', () => {
@@ -196,6 +199,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
     if (problem) note(problem, true);
     else {
       note('Click any face to cut it straight in: tops, sides, slopes or round sides. A hole is made of cutters: use Select (Q) to move, repeat or delete it.');
+      if (kind === 'thread') note(hole.pitch < FINE ? 'A thread this fine seldom prints well: a heat-set insert holds better.' : 'For a printed bolt (Add: Bolt, jar…) or a bought one. Print the hole standing up.');
       if (kind === 'insert') note('Inserts differ between makers: check the hole size yours asks for.');
     }
   }
