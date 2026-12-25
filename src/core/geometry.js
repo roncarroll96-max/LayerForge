@@ -553,7 +553,7 @@ function fitToBox(pts, w, h) {
   return pts.map(([x, y]) => [(x - cx) * sx, (y - cy) * sy]);
 }
 
-function pointInPolygon([x, y], pts) {
+export function pointInPolygon([x, y], pts) {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const [xi, yi] = pts[i], [xj, yj] = pts[j];
@@ -562,7 +562,7 @@ function pointInPolygon([x, y], pts) {
   return inside;
 }
 
-function distanceToPolyline(p, pts, closed) {
+export function distanceToPolyline(p, pts, closed) {
   let best = Infinity;
   const n = closed ? pts.length : pts.length - 1;
   for (let i = 0; i < n; i++) {

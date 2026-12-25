@@ -1,7 +1,7 @@
 // Editing in the 3D view: click to select, handles to move, rotate and scale (one tool at a time:
 // Q select, W move, E rotate, R scale), drag a selected object to slide it and drop it onto
 // whatever is under it, and "Drop on" (D) to rest the selection on top of an object you click.
-// Measure (M) is in measure3d.js, Hole (H) in holes3d.js, Lay on face (F) in lay3d.js.
+// Measure (M) is in measure3d.js, Hole (H) in holes3d.js, Lay on face (F) in lay3d.js, Push/Pull (P) in pull3d.js.
 //
 // While a handle is dragged only an outline of the selection moves (the model rebuilds when you
 // let go), so big designs stay smooth. Everything works in design coordinates; the 3D view may
@@ -28,6 +28,7 @@ import { openRepeat } from '../ui/repeatDialog.js';
 import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
 import { initLay } from './lay3d.js';
+import { initPull } from './pull3d.js';
 import { initHoles } from './holes3d.js';
 import { createLogger } from '../core/log.js';
 
@@ -41,6 +42,7 @@ export const TOOLS_3D = {
   move: { key: 'W', label: 'Move', hint: 'Drag an arrow to move along it, a square to slide in that plane; the blue arrow lifts above the layer · Shift snaps to 1 mm' },
   rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin, the red and green rings to tilt · Shift snaps to 15°' },
   scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
+  pull: { key: 'P', label: 'Push/Pull', hint: 'Drag a face in or out, or click it to type its size · Shift: whole mm · Esc leaves' },
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
   lay: { key: 'F', label: 'Lay on face', hint: 'Click the face that should lie on the build plate · Esc leaves' },
   hole: { key: 'H', label: 'Hole', hint: 'Choose a hole in the side panel, then click a flat face · Shift: whole mm · Esc leaves' },
@@ -81,8 +83,9 @@ export function initEdit3d(viewport, sidePanel) {
   const lay = initLay(viewport, {
     rayFrom, frame: printFrame, onText, shapeAt: (hit) => shapeAt(hit, { cutters: false }), done: () => setState({ tool3d: 'select' }),
   });
+  const pull = initPull(viewport, { rayFrom, frame: printFrame, onText, again: () => refresh() });
   // The tools that click on the model without selecting or dragging it.
-  const pointTool = () => ({ measure, hole: holes, lay })[appState.tool3d];
+  const pointTool = () => ({ measure, hole: holes, lay, pull })[appState.tool3d];
 
   // The shape under the pointer: the hit on the model, mapped back to the design.
   function pickShape(e) {
@@ -325,6 +328,10 @@ export function initEdit3d(viewport, sidePanel) {
   dom.addEventListener('pointerdown', (e) => {
     if (appState.mode !== 'view3d' || e.button !== 0) return;
     if (tc.dragging || tc.axis) return; // the handles have it
+    if (appState.tool3d === 'pull' && pull.grab(e)) {
+      orbit.enabled = false;
+      dom.setPointerCapture(e.pointerId);
+    }
     if (pointTool()) { down = { x: e.clientX, y: e.clientY, shape: null, moved: false }; return; }
     const shape = pickShape(e);
     down = { x: e.clientX, y: e.clientY, shape, moved: false, wasSelected: !!shape && appState.selection.includes(shape.id) };
@@ -352,6 +359,7 @@ export function initEdit3d(viewport, sidePanel) {
     if (appState.mode === 'view3d' && !e.buttons) pointTool()?.move(e);
     if (!down) return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) down.moved = true;
+    if (pull.dragging() && down.moved) { pull.dragTo(e); return; }
     if (!body || !down.moved) return;
     const p = rayFrom(e).ray.intersectPlane(body.plane, new THREE.Vector3());
     if (!p) return;
@@ -369,6 +377,7 @@ export function initEdit3d(viewport, sidePanel) {
     const d = down;
     down = null;
     orbit.enabled = true;
+    if (pull.dragging()) { pull.drop(!d.moved); return; }
     if (body) {
       const b = body;
       body = null;
@@ -458,6 +467,7 @@ export function initEdit3d(viewport, sidePanel) {
     const shapes = selectedShapes();
     sidePanel.replaceChildren();
     if (appState.tool3d === 'hole') { holes.render(sidePanel, { sectionHead, note, pickRow, numRow, again: renderSidePanel }); return; }
+    if (appState.tool3d === 'pull') { pull.render(sidePanel, { sectionHead, note, numRow }); return; }
     if (!shapes.length) {
       const p = document.createElement('p');
       p.className = 'hint small';
@@ -977,7 +987,7 @@ export function initEdit3d(viewport, sidePanel) {
   }
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
-    dom.style.cursor = /^(drop|measure|hole|lay)$/.test(appState.tool3d) ? 'crosshair' : '';
+    dom.style.cursor = /^(drop|measure|hole|lay|pull)$/.test(appState.tool3d) ? 'crosshair' : '';
   }
 
   window.addEventListener('keydown', (e) => {
@@ -988,7 +998,7 @@ export function initEdit3d(viewport, sidePanel) {
     if (tool) { e.preventDefault(); setTool(tool); return; }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (/^(hole|lay)$/.test(appState.tool3d)) setTool('select');
+      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (/^(hole|lay|pull)$/.test(appState.tool3d)) setTool('select');
       else if (appState.tool3d === 'drop') setTool('move');
       else setSelection([]);
       return;
@@ -1004,9 +1014,10 @@ export function initEdit3d(viewport, sidePanel) {
       measure.show(s.mode === 'view3d' && s.tool3d === 'measure');
       holes.show(s.mode === 'view3d' && s.tool3d === 'hole');
       lay.show(s.mode === 'view3d' && s.tool3d === 'lay');
+      pull.show(s.mode === 'view3d' && s.tool3d === 'pull');
     }
     // What was measured may be somewhere else now.
-    if ('docVersion' in patch || 'exploded' in patch || 'section' in patch || patch.preview?.status === 'ready') { measure.clear(); lay.clear(); }
+    if ('docVersion' in patch || 'exploded' in patch || 'section' in patch || patch.preview?.status === 'ready') { measure.clear(); lay.clear(); pull.clear(); }
     // Out of sight there is nothing to refresh; coming back to the 3D view is a mode change.
     if ('mode' in patch) refresh();
     else if (s.mode === 'view3d' && ('selection' in patch || 'docVersion' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch)) refresh();

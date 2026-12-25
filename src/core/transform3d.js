@@ -183,6 +183,8 @@ export function scaleShapes3d(ids, { sx = 1, sy = 1, sz = 1, center: [cx, cy], s
 
 // ---------- lay on face ----------
 const axisOf = (s) => revolveData(s)?.center || [s.x, s.y];
+// The point an object turns around, where it is now.
+export const middleOf = (s) => { const td = tiltData(s); return td ? [td.center[0], td.center[1], td.center[2] + td.dz] : [...axisOf(s), s.z + s.thickness / 2]; };
 
 // Cutters that belong to these shapes: they reach into them and into nothing else that prints, like
 // the holes of a part. Turning the part has to take them along.
@@ -221,13 +223,11 @@ export function layOnFace(ids, normal) {
   const b = solidBBox(solid), [lo, hi] = reach(solid);
   const pivot = [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (lo + hi) / 2];
   const moved = (c) => { const d = c.map((v, i) => v - pivot[i]); return pivot.map((p, r) => p + m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]); };
-  // Where an object turns around, as it is now.
-  const middle = (s) => { const td = tiltData(s); return td ? [td.center[0], td.center[1], td.center[2] + td.dz] : [...axisOf(s), s.z + s.thickness / 2]; };
   changeDoc((doc) => {
     const turned = [];
     for (const s of doc.shapes) {
       if (!set.has(s.id)) continue;
-      const to = moved(middle(s));
+      const to = moved(middleOf(s));
       if (s.type === 'mesh') {
         const ns = still ? null : turnedModel(s, m);
         if (ns) {
@@ -239,7 +239,7 @@ export function layOnFace(ids, normal) {
         s.rotation = normalizeAngle(a.spin);
         const x = normalizeAngle(a.x), y = normalizeAngle(a.y);
         if (Math.abs(x) < 1e-3 && Math.abs(y) < 1e-3) delete s.tilt; else s.tilt = { x, y };
-        const now = middle(s);
+        const now = middleOf(s);
         s.x += to[0] - now[0]; s.y += to[1] - now[1]; s.z += to[2] - now[2];
       }
       turned.push(s);

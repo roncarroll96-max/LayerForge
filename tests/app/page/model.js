@@ -197,3 +197,12 @@ export async function split(cut, pegs = {}, options = {}, selected = []) {
   return { ...r, pieces, shown: all.map((s) => s.name), hidden: appState.doc.shapes.filter((s) => !s.visible).map((s) => s.name) };
 }
 export const undo = async () => (await import('/src/core/document.js')).undo();
+
+// Push/Pull: moves the face at a point and returns what was found and how far it went.
+export async function pull(point, normal, by) {
+  const { faceAt, pushPull } = await import('/src/core/pushPull.js');
+  const face = faceAt(point, normal);
+  if (!face || face.why) return face?.why || null;
+  return { name: face.name, label: face.label, size: face.size, went: pushPull(face, by) };
+}
+export const shapesNow = async () => (await import('/src/core/appState.js')).appState.doc.shapes.map((s) => structuredClone(s));
