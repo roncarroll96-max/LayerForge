@@ -334,6 +334,13 @@ input:disabled { opacity: 0.55; }
 .recovery-dialog .hint { margin-bottom: 10px; }
 .recovery-what { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; margin-bottom: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .recovery-what span { color: var(--text-dim); font-size: 12px; }
+.shortcuts-dialog { width: min(860px, calc(100vw - 40px)); }
+.shortcuts-grid { columns: 3 230px; column-gap: 28px; }
+.shortcuts-grid section { break-inside: avoid; margin-bottom: 16px; }
+.shortcuts-grid h4 { margin: 0 0 6px; font-size: 13px; }
+.shortcuts-grid dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 12px; align-items: baseline; }
+.shortcuts-grid dd { margin: 0; color: var(--text-dim); }
+.shortcuts-grid kbd { font: inherit; padding: 1px 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: nowrap; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
 /* ---------- Template picker ---------- */

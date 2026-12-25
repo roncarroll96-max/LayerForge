@@ -27,7 +27,8 @@ const validMesh = (p, loaded) => typeof p?.meshId === 'string' && loaded.has(p.m
   && Array.isArray(p.pieces) && p.pieces.every((pc) => isRing(pc.outer) && (pc.holes || []).every(isRing));
 const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
-export function serializeProject(doc) {
+// indent: spaces per level (saved files are easy to read; the recovery copy does without).
+export function serializeProject(doc, indent = 2) {
   return JSON.stringify({
     format: FORMAT,
     formatVersion: FORMAT_VERSION,
@@ -41,7 +42,7 @@ export function serializeProject(doc) {
     faceDown: !!doc.faceDown,
     shapes: doc.shapes,
     meshes: meshesForDoc(doc),
-  }, null, 2);
+  }, null, indent);
 }
 
 // Returns { doc, plate, skipped, layersMade } or throws an Error with a message suitable for the user.

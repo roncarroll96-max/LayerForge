@@ -12,6 +12,7 @@ import { selectionUnits, alignSelected, centerOnPlate, ALIGN_EDGES, canBreakApar
 import { showContextMenu } from './contextMenu.js';
 import { BOOLEAN_OPS, booleanReason, booleanUnits } from '../core/booleanCommands.js';
 import { runBoolean } from './booleanTools.js';
+import { copySelected, cutSelected } from '../core/clipboard.js';
 import { moveShapesToLayer } from '../core/layers.js';
 import { setStatus } from './shell.js';
 import { ungroupSelection, canUngroup } from '../text/textCommands.js';
@@ -120,6 +121,8 @@ export function showObjectMenu(clientX, clientY, { onRename, heading } = {}) {
   }
   if (onRename && (one || heading)) items.push({ key: 'R', label: 'Rename', run: onRename });
   items.push(
+    { label: 'Cut (Ctrl+X)', run: () => setStatus(cutSelected()) },
+    { label: 'Copy (Ctrl+C)', title: 'Ctrl+V pastes it, also into another project', run: () => setStatus(copySelected()) },
     { key: 'D', label: 'Duplicate (Ctrl+D)', run: duplicateSelected },
     { label: 'Delete (Delete key)', run: deleteSelected },
     'sep',

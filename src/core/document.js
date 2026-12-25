@@ -50,7 +50,7 @@ let lastCoalesce = { key: null, time: 0 };
 // replace them, they never change one in place), so an undo step stays small however detailed the
 // drawing is.
 const POINT_LISTS = new Set(['pieces', 'nodes', 'more', 'pts']);
-function copyShape(s) {
+export function copyShape(s) {
   const { params, ...rest } = s;
   const copy = structuredClone(rest);
   copy.params = {};
@@ -472,39 +472,51 @@ export function copyNamer(names) {
   };
 }
 
+// The groups that lie completely within `src`.
+export function wholeGroups(src, groups = appState.doc.groups) {
+  const ids = new Set(src.map((s) => s.id));
+  const seen = new Map();
+  for (const s of src) {
+    for (const g of groupChain(s.groupId, groups)) if (!seen.has(g)) seen.set(g, groupMembers(g).every((m) => ids.has(m)));
+  }
+  return [...seen].filter(([, whole]) => whole).map(([g]) => g);
+}
+
+// Copies every selected shape exactly on top of the original (same place and height); the copies
+// are selected, ready to move.
 export function duplicateSelected() {
   const src = selectedShapes();
   if (!src.length) return;
+  const groups = Object.fromEntries(wholeGroups(src).map((g) => [g, appState.doc.groups[g]]));
+  addCopies(src, groups);
+}
+
+// Adds copies of `src` (shapes) and `groups` ({ id: group }) as one undo step and selects them.
+// Those groups are copied with their nesting; copies of shapes from any other group stay in that
+// group, if the design has it. Copies stacked together stay stacked.
+export function addCopies(src, groups) {
+  const own = appState.doc.groups;
   const idMap = new Map(src.map((s) => [s.id, newId()]));
-  // Groups that are selected completely get copied (with their nesting); copies of shapes from
-  // a partly selected group stay in that group.
-  const groups = appState.doc.groups;
-  const sel = new Set(src.map((s) => s.id));
-  const groupMap = new Map();
-  for (const s of src) {
-    for (const g of groupChain(s.groupId)) {
-      if (!groupMap.has(g) && groupMembers(g).every((m) => sel.has(m))) groupMap.set(g, newId('g'));
-    }
-  }
-  const mapGroup = (g) => (g ? groupMap.get(g) || g : null);
+  const groupMap = new Map(Object.keys(groups).map((g) => [g, newId('g')]));
+  const mapGroup = (g) => groupMap.get(g) || (own[g] ? g : null);
   const shapeName = copyNamer(appState.doc.shapes.map((s) => s.name));
-  const groupName = copyNamer(Object.values(groups).map((g) => g.name || 'Group'));
+  const groupName = copyNamer(Object.values(own).map((g) => g.name || 'Group'));
   const copies = src.map((s) => ({
     ...structuredClone(s),
     id: idMap.get(s.id),
     name: shapeName(s.name),
-    // Exactly on top of the original (same place and height); the copy is selected, ready to move.
-    restsOn: idMap.get(s.restsOn) || s.restsOn,  // copies stacked together stay stacked
+    restsOn: idMap.get(s.restsOn) || s.restsOn,
     groupId: mapGroup(s.groupId),
   }));
   changeDoc((doc) => {
-    for (const [oldId, newGroupId] of groupMap) {
-      doc.groups[newGroupId] = { name: groupName(groups[oldId]?.name || 'Group'), parentId: mapGroup(groups[oldId]?.parentId) };
+    for (const [oldId, id] of groupMap) {
+      doc.groups[id] = { name: groupName(groups[oldId].name || 'Group'), parentId: mapGroup(groups[oldId].parentId) };
     }
     doc.shapes.push(...copies);
     pruneGroups(doc);
   });
   setSelection(copies.map((c) => c.id));
+  return copies;
 }
 
 export function moveSelectedBy(dx, dy) {

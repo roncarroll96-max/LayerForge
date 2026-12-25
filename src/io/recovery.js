@@ -59,7 +59,7 @@ async function keep() {
     name: doc.name,
     shapes: doc.shapes.length,
     appVersion: appState.version,
-    text: serializeProject(doc),
+    text: serializeProject(doc, 0),
   };
   try {
     // Keep where Save writes, too, so a restored project still saves to its file.

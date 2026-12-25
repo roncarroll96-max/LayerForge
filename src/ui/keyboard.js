@@ -4,11 +4,13 @@ import {
   deleteSelected, duplicateSelected, selectAll, moveSelectedBy, reorderSelected,
   undo, redo, groupSelected,
 } from '../core/document.js';
+import { copySelected, cutSelected, pasteShapes } from '../core/clipboard.js';
 import { combineSelected, breakApartSelected, alignSelected, centerOnPlate } from '../core/shapeCommands.js';
 import { setStatus } from './shell.js';
 import { ungroupSelection } from '../text/textCommands.js';
 import { runBoolean, openBooleanAssistant } from './booleanTools.js';
 import { TOOL_INFO } from '../view2d/tools2d.js';
+import { openShortcuts } from './shortcuts.js';
 import { isTyping } from '../view2d/canvas2d.js';
 
 export function initKeyboard({ fileCommands, view2d }) {
@@ -26,18 +28,27 @@ export function initKeyboard({ fileCommands, view2d }) {
     if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
 
-    if (!is2dMode()) return;
-    if (view2d.tools.key(e)) { e.preventDefault(); return; }
+    if (e.key === '?') { e.preventDefault(); openShortcuts(); return; }
 
+    if (is2dMode() && view2d.tools.key(e)) { e.preventDefault(); return; }
+
+    // These work in the 3D view too.
+    if (ctrl && !e.shiftKey && !e.altKey) {
+      const run = { c: copySelected, x: cutSelected, v: pasteShapes }[k];
+      // With text selected on the page, Ctrl+C copies that as usual.
+      if (run && !(k === 'c' && String(window.getSelection()))) { e.preventDefault(); setStatus(run()); return; }
+    }
     if (ctrl && k === 'a') { e.preventDefault(); selectAll(); return; }
     if (ctrl && k === 'd') { e.preventDefault(); duplicateSelected(); return; }
-    if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
     if (ctrl && k === 'g') {
       e.preventDefault();
       if (!e.shiftKey) groupSelected();
       else ungroupSelection().then((m) => m && setStatus(m)).catch((err) => setStatus(err.message, true));
       return;
     }
+    if (!is2dMode()) return;
+
+    if (ctrl && k === 'k') { e.preventDefault(); setStatus(e.shiftKey ? breakApartSelected() : combineSelected()); return; }
     if (ctrl && k === 'b' && !e.shiftKey) { e.preventDefault(); openBooleanAssistant(); return; }
     if (ctrl) return;
 

@@ -6,10 +6,7 @@
 import { zipSync, strToU8 } from 'fflate';
 
 const xmlEscape = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-const n = (v) => {
-  const s = v.toFixed(4);
-  return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
-};
+const n = (v) => String(Math.round(v * 1e4) / 1e4); // 0.1 µm is plenty; no trailing zeros
 
 // parts: [{ name, hex, positions: Float32Array, triangles: Uint32Array }] (filament order = array order)
 // options: { title, appName, offset: [x, y] } — offset moves plate-centred coordinates onto the bed.
