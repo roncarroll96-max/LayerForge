@@ -4,16 +4,36 @@ import opencascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
 import {
   setOC, draw, drawCircle, drawEllipse, drawRectangle, drawRoundedRectangle, makeSphere,
+  makeLine, assembleWire, makeFace, basicFaceExtrusion, Vector,
 } from 'replicad';
 import {
   localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
   edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter,
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
+import { createMemo, createIds } from './buildCache.js';
 import { ShapeUtils, Vector2 } from 'three';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
 const EPS = 1e-4;
+
+// ---------- what earlier builds made (see buildCache.js) ----------
+const { memo, intern, endBuild } = createMemo();
+const listId = createIds();
+
+// The keys results are kept under. Every setting that changes a result must be in its key.
+//   flatKey:  what the shape covers seen from above, where it stands.
+//   solidKey: the solid by itself, wherever it stands (no position, spin or color).
+//   worldKey: the solid where it stands, and its colors.
+//   tiltKey:  the same, turned over by its tilt.
+const flatKey = (s) => (s.flatKey ??= intern(`f|${s.geoKey}|${JSON.stringify([s.noFill, s.stroke, s.x, s.y, s.rotation])}`));
+const solidKey = (s) => (s.solidKey ??= intern(`s|${s.geoKey}|${JSON.stringify([
+  s.noFill, s.stroke, s.thickness, s.edge, s.shell, s.form, s.zFlip, s.revolveData?.pieces, s.revolveData?.angle,
+])}`));
+const worldKey = (s) => (s.worldKey ??= intern(`w|${solidKey(s)}|${JSON.stringify([
+  s.x, s.y, s.z, s.rotation, s.colorId, s.revolveData?.center, s.revolveData?.start, s.sweepData,
+])}`));
+const tiltKey = (s) => (s.tiltKey ??= intern(`t|${worldKey(s)}|${JSON.stringify(s.tiltData)}`));
 
 let ready = null;
 function loadEngine() {
@@ -30,7 +50,7 @@ function loadEngine() {
 }
 
 // ---------- 2D outlines ----------
-function polyDrawing(pts) {
+function cleanRing(pts) {
   const clean = [];
   for (const p of pts) {
     const last = clean[clean.length - 1];
@@ -38,6 +58,11 @@ function polyDrawing(pts) {
   }
   if (clean.length > 2 && Math.hypot(clean[0][0] - clean.at(-1)[0], clean[0][1] - clean.at(-1)[1]) <= EPS) clean.pop();
   if (clean.length < 3) throw new Error('needs at least three distinct points');
+  return clean;
+}
+
+function polyDrawing(pts) {
+  const clean = cleanRing(pts);
   let pen = draw(clean[0]);
   for (let i = 1; i < clean.length; i++) pen = pen.lineTo(clean[i]);
   return pen.close();
@@ -54,6 +79,20 @@ function piecesDrawing(pieces) {
   }
   if (!d) throw new Error('it has no outline');
   return d;
+}
+
+// One piece (outer + holes, straight edges) as a solid from height z0 to z1. Its face is made
+// directly from its edges, which is much quicker than combining drawings.
+function pieceSolid(pc, z0, z1) {
+  if (crossesItself(pc.outer)) throw new Error('an outline crosses itself');
+  const turned = (ring) => ring.reduce((a, p, i) => { const q = ring[(i + 1) % ring.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) > 0;
+  const wire = (ring, ccw) => {
+    const pts = cleanRing(ring).map(([x, y]) => [x, y, z0]);
+    if (turned(ring) !== ccw) pts.reverse();
+    return assembleWire(pts.map((p, i) => makeLine(p, pts[(i + 1) % pts.length])));
+  };
+  const face = makeFace(wire(pc.outer, true), pc.holes.map((h) => wire(h, false)));
+  return basicFaceExtrusion(face, new Vector([0, 0, z1 - z0]));
 }
 
 function shapeDrawing(s) {
@@ -123,15 +162,29 @@ function previewMesh(shape) {
 // Export meshes are welded (shared corners merged) so slicers see one closed surface.
 function exportMesh(shape) {
   const m = shape.mesh({ tolerance: 0.01, angularTolerance: 0.1 });
-  const map = new Map();
+  const count = m.vertices.length / 3;
+  const remap = new Uint32Array(count);
   const pos = [];
-  const remap = new Uint32Array(m.vertices.length / 3);
-  for (let i = 0; i < remap.length; i++) {
-    const x = m.vertices[i * 3], y = m.vertices[i * 3 + 1], z = m.vertices[i * 3 + 2];
-    const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
-    let idx = map.get(key);
-    if (idx === undefined) { idx = pos.length / 3; map.set(key, idx); pos.push(x, y, z); }
-    remap[i] = idx;
+  // Corners rounded to 0.1 µm, found again through a hash table of indexes.
+  const q = new Float64Array(count * 3);
+  for (let i = 0; i < q.length; i++) q[i] = Math.round(m.vertices[i] * 1e4);
+  let size = 16;
+  while (size < count * 2) size *= 2;
+  const table = new Int32Array(size).fill(-1); // slot -> first corner with those coordinates
+  for (let i = 0; i < count; i++) {
+    const x = q[i * 3], y = q[i * 3 + 1], z = q[i * 3 + 2];
+    let slot = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (size - 1);
+    for (;;) {
+      const j = table[slot];
+      if (j < 0) {
+        table[slot] = i;
+        remap[i] = pos.length / 3;
+        pos.push(m.vertices[i * 3], m.vertices[i * 3 + 1], m.vertices[i * 3 + 2]);
+        break;
+      }
+      if (q[j * 3] === x && q[j * 3 + 1] === y && q[j * 3 + 2] === z) { remap[i] = remap[j]; break; }
+      slot = (slot + 1) & (size - 1);
+    }
   }
   const tris = [];
   for (let i = 0; i < m.triangles.length; i += 3) {
@@ -161,17 +214,6 @@ function placeMesh(s, local) {
   }
   // A mirrored stretch (negative size) would turn the mesh inside out.
   return out;
-}
-
-function appendMesh(part, mi) {
-  const base = part.positions.length / 3;
-  const positions = new Float32Array(part.positions.length + mi.positions.length);
-  positions.set(part.positions);
-  positions.set(mi.positions, part.positions.length);
-  const tris = new Uint32Array(part.triangles.length + mi.triangles.length);
-  tris.set(part.triangles);
-  for (let i = 0; i < mi.triangles.length; i++) tris[part.triangles.length + i] = mi.triangles[i] + base;
-  return { positions, triangles: tris };
 }
 
 // Preview: every triangle gets its own corners and face normal, so edges stay crisp.
@@ -221,79 +263,128 @@ function concatMeshes(meshes) {
 
 // Closed prism mesh (caps + walls, shared corners) for pieces between z0 and z1.
 function prismMesh(pieces, z0, z1) {
-  const pos = [];
+  const { xy, upper, triangles } = prismPlan(pieces);
+  const positions = new Float32Array(upper.length * 3);
+  for (let i = 0; i < upper.length; i++) {
+    positions[i * 3] = xy[i * 2];
+    positions[i * 3 + 1] = xy[i * 2 + 1];
+    positions[i * 3 + 2] = upper[i] ? z1 : z0;
+  }
+  return { positions, triangles };
+}
+
+// The part of a prism that doesn't depend on its height: corners, which of them are at the top,
+// and triangles. Worked out once per piece list.
+const prismPlans = new WeakMap();
+function prismPlan(pieces) {
+  let plan = prismPlans.get(pieces);
+  if (plan) return plan;
+  const xy = [];
+  const upper = [];
   const tris = [];
   const area2 = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a; };
   for (const pc of pieces) {
     const outer = area2(pc.outer) < 0 ? pc.outer.slice().reverse() : pc.outer;
     const holes = pc.holes.map((h) => (area2(h) > 0 ? h.slice().reverse() : h));
     const rings = [outer, ...holes];
-    const starts = [];
+    const corners = []; // per cap corner: its bottom index and its ring's length (top = bottom + length)
     for (const ring of rings) {
-      starts.push(pos.length / 3);
-      for (const [x, y] of ring) pos.push(x, y, z0);
-      for (const [x, y] of ring) pos.push(x, y, z1);
-    }
-    // walls: outer counter-clockwise and holes clockwise, so normals point out of the solid
-    rings.forEach((ring, r) => {
-      const n = ring.length, b = starts[r], t = b + n;
+      const n = ring.length, b = upper.length, t = b + n;
+      for (const [x, y] of ring) { xy.push(x, y); upper.push(0); }
+      for (const [x, y] of ring) { xy.push(x, y); upper.push(1); }
+      // walls: outer counter-clockwise and holes clockwise, so normals point out of the solid
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         tris.push(b + i, b + j, t + j, b + i, t + j, t + i);
+        corners.push([b + i, n]);
       }
-    });
+    }
     // caps: triangulate once, map triangle corners back to ring vertices
-    const flatIndex = [];
-    rings.forEach((ring, r) => ring.forEach((_, i) => flatIndex.push([r, i])));
     const faces = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y))));
     for (const f of faces) {
-      const [a, b2, c] = f.map((k) => flatIndex[k]);
-      const bot = ([r, i]) => starts[r] + i;
-      const top = ([r, i]) => starts[r] + rings[r].length + i;
-      tris.push(top(a), top(b2), top(c));
-      tris.push(bot(a), bot(c), bot(b2));
+      const [a, b, c] = f.map((k) => corners[k]);
+      tris.push(a[0] + a[1], b[0] + b[1], c[0] + c[1]);
+      tris.push(a[0], c[0], b[0]);
     }
   }
-  return { positions: new Float32Array(pos), triangles: new Uint32Array(tris) };
+  plan = { xy: new Float64Array(xy), upper: new Uint8Array(upper), triangles: new Uint32Array(tris) };
+  prismPlans.set(pieces, plan);
+  return plan;
 }
 
-const samePieces = (a, b) => piecesArea(subtractPieces(a, b)) + piecesArea(subtractPieces(b, a)) < 1e-6;
+// Do two regions (see regionOf) cover the same area? Parts they share are left out first.
+function sameRegion(a, b) {
+  if (a.id === b.id) return true;
+  const inA = new Set(a.parts), inB = new Set(b.parts);
+  const onlyA = a.parts.filter((p) => !inB.has(p)).flat(), onlyB = b.parts.filter((p) => !inA.has(p)).flat();
+  // Different sizes can't be the same area; that settles most cases without any clipping.
+  if (Math.abs(piecesArea(onlyA) - piecesArea(onlyB)) >= 1e-6) return false;
+  return piecesArea(subtractPieces(onlyA, onlyB)) + piecesArea(subtractPieces(onlyB, onlyA)) < 1e-6;
+}
 
-// items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, layerId, positions, triangles }]
-// (kept apart per layer, so the exploded view can lift each layer).
+const boxes = new WeakMap();
+function boxOf(pieces) {
+  let b = boxes.get(pieces);
+  if (!b) boxes.set(pieces, b = bboxOfPoints(pieces.flatMap((pc) => pc.outer)));
+  return b;
+}
+// Outlines that only touch belong together too, hence the margin (mm).
+const boxesTouch = (a, b, m = 0.002) => a.minX <= b.maxX + m && b.minX <= a.maxX + m && a.minY <= b.maxY + m && b.minY <= a.maxY + m;
+
+// The union of several piece lists as { id, parts }. Lists that are nowhere near each other are
+// merged apart, one part per cluster, so moving one shape only redoes the cluster it is in.
+function regionOf(lists) {
+  const cluster = lists.map((_, i) => i);
+  const root = (i) => { while (cluster[i] !== i) i = cluster[i] = cluster[cluster[i]]; return i; };
+  for (let i = 0; i < lists.length; i++) {
+    for (let j = i + 1; j < lists.length; j++) if (boxesTouch(boxOf(lists[i]), boxOf(lists[j]))) cluster[root(j)] = root(i);
+  }
+  const members = new Map();
+  lists.forEach((list, i) => { const r = root(i); members.set(r, [...(members.get(r) || []), list]); });
+  const parts = [...members.values()]
+    .map((group) => memo(`merge|${group.map(listId)}`, () => mergePieces(...group)))
+    .filter((p) => p.length);
+  return { id: parts.map(listId).join(), parts };
+}
+
+// items: [{ s, pieces, z0, z1 }] in stack order. Returns [{ colorId, layerId, mesh }]
+// (kept apart per layer, so the exploded view can lift each layer; the meshes are remembered).
 function bandMeshes(items, cut3d = null, quality = 'preview') {
   const zs = [...new Set(items.flatMap((it) => [it.z0, it.z1]).map((z) => Math.round(z / EPS) * EPS))].sort((x, y) => x - y);
-  const perColor = new Map(); // `colorId|layerId` -> [{ z0, z1, pieces }] (consecutive identical bands merged)
+  const perColor = new Map(); // `colorId|layerId` -> [{ z0, z1, region }] (consecutive identical bands merged)
+  const keyOf = (it) => `${it.cutter ? CUT_ID : it.colorId}|${it.s.layerId ?? ''}`;
+  let lastBand = '';
+  let regions = null; // [key, region] of the band before
   for (let k = 0; k + 1 < zs.length; k++) {
     const za = zs[k], zb = zs[k + 1];
     if (zb - za <= EPS) continue;
     const all = items.filter((it) => it.z0 <= za + EPS && it.z1 >= zb - EPS);
     if (!all.length) continue;
-    // Cutters print nothing: everything else loses their area in this band. Their own area is
-    // kept apart (CUT_ID) so the preview can show them as see-through ghosts.
-    const cutters = all.filter((it) => it.cutter);
-    const active = all.filter((it) => !it.cutter);
-    const cut = cutters.length ? mergePieces(...cutters.map((it) => it.pieces)) : [];
-    const vis = new Map();
-    for (const it of cutters) {
-      const key = `${CUT_ID}|${it.s.layerId ?? ''}`;
-      vis.set(key, [...(vis.get(key) || []), ...it.pieces]);
+    const band = all.map((it) => `${keyOf(it)}|${listId(it.pieces)}`).join(';');
+    if (band !== lastBand) {
+      lastBand = band;
+      // Cutters print nothing: everything else loses their area in this band. Their own area is
+      // kept apart (CUT_ID) so the preview can show them as see-through ghosts.
+      const cutters = all.filter((it) => it.cutter);
+      const active = all.filter((it) => !it.cutter);
+      const vis = new Map();
+      const add = (it, pieces) => { const key = keyOf(it); vis.set(key, [...(vis.get(key) || []), pieces]); };
+      for (const it of cutters) add(it, it.pieces);
+      for (let i = active.length - 1; i >= 0; i--) {
+        const it = active[i];
+        // Only what reaches this shape matters: cutters, and shapes higher in the stack.
+        const above = [...cutters, ...active.slice(i + 1)].filter((o) => boxesTouch(boxOf(o.pieces), boxOf(it.pieces))).map((o) => o.pieces);
+        const v = above.length ? memo(`trim|${listId(it.pieces)}|${above.map(listId)}`, () => subtractPieces(it.pieces, above.flat())) : it.pieces;
+        if (v.length) add(it, v);
+      }
+      regions = [...vis].map(([key, lists]) => [key, regionOf(lists)]);
     }
-    let above = cut;
-    for (let i = active.length - 1; i >= 0; i--) {
-      const it = active[i];
-      const v = above.length ? subtractPieces(it.pieces, above) : it.pieces;
-      const key = `${it.colorId}|${it.s.layerId ?? ''}`;
-      if (v.length) vis.set(key, [...(vis.get(key) || []), ...v]);
-      above = above.length ? mergePieces(above, it.pieces) : it.pieces;
-    }
-    for (const [key, list] of vis) {
-      const region = mergePieces(list);
-      if (!region.length) continue;
+    for (const [key, region] of regions) {
+      if (!region.parts.length) continue;
       const slabs = perColor.get(key) || [];
       const last = slabs[slabs.length - 1];
-      if (last && Math.abs(last.z1 - za) <= EPS && samePieces(last.pieces, region)) last.z1 = zb;
-      else slabs.push({ z0: za, z1: zb, pieces: region });
+      if (last && Math.abs(last.z1 - za) <= EPS && sameRegion(last.region, region)) last.z1 = zb;
+      else slabs.push({ z0: za, z1: zb, region });
       perColor.set(key, slabs);
     }
   }
@@ -301,35 +392,52 @@ function bandMeshes(items, cut3d = null, quality = 'preview') {
   // One mesh per color and layer: a stepped shape is many slabs, and a mesh each is slow to show.
   for (const [key, slabs] of perColor) {
     const [colorId, layerId] = key.split('|');
-    const meshes = slabs.map((sl) => {
-      // A tilted cutter reaches this slab: make it a CAD solid and cut it exactly.
-      if (cut3d && colorId !== CUT_ID) {
-        const box = bboxOfPoints(sl.pieces.flatMap((pc) => pc.outer));
-        if (cut3d.reaches(box, sl.z0, sl.z1)) {
-          try {
-            const solid = cut3d.apply(piecesDrawing(sl.pieces).sketchOnPlane('XY', sl.z0).extrude(sl.z1 - sl.z0), box, sl.z0, sl.z1);
-            return meshOf(solid, quality);
-          } catch (err) {
-            log('3D cut failed on a slab, left uncut:', err?.message || err);
-          }
-        }
-      }
-      return prismMesh(sl.pieces, sl.z0, sl.z1);
-    });
-    const { positions, triangles } = concatMeshes(meshes);
-    if (triangles.length) out.push({ colorId, layerId: layerId || null, positions, triangles });
+    const cuts = cut3d && colorId !== CUT_ID ? cut3d : null;
+    const plan = slabs.map((sl) => `${sl.z0},${sl.z1},${sl.region.id}`).join(';');
+    // Kept for a couple of builds only: these are the biggest results, and the parts they are
+    // put together from are kept longer.
+    const mesh = memo(`slabs|${quality}|${cuts?.key ?? ''}|${plan}`, () => finish(concatMeshes(
+      slabs.flatMap((sl) => sl.region.parts.map((pieces) => slabMesh(pieces, sl.z0, sl.z1, cuts, quality))),
+    ), quality), 2);
+    if (mesh.triangles.length) out.push({ colorId, layerId: layerId || null, mesh });
   }
   return out;
 }
 
+function slabMesh(pieces, z0, z1, cuts, quality) {
+  if (!cuts?.reaching(boxOf(pieces), z0, z1).length) return prismMesh(pieces, z0, z1);
+  try {
+    return cutSlab(pieces, z0, z1, cuts, quality);
+  } catch (err) {
+    log('3D cut failed on a slab, left uncut:', err?.message || err);
+    return prismMesh(pieces, z0, z1);
+  }
+}
+
+// A slab a tilted cutter reaches: the pieces it touches are made CAD solids and cut exactly.
+function cutSlab(pieces, z0, z1, cuts, quality) {
+  return memo(`cutslab|${quality}|${listId(pieces)}|${z0}|${z1}|${cuts.key}`, () => concatMeshes(pieces.map((pc) => {
+    const by = cuts.reaching(bboxOfPoints(pc.outer), z0, z1);
+    return by.length ? meshOf(cutBy(pieceSolid(pc, z0, z1), by), quality) : prismMesh([pc], z0, z1);
+  })));
+}
+
+// (simplify tidies the solid for more CAD work; it is only going to be meshed.)
+const cutBy = (solid, cutters) => cutters.reduce((out, c) => out.cut(c.solid, { simplify: false }), solid);
+
+// An indexed mesh as the build hands it over: as it is for export, flat-shaded for the preview.
+const finish = (mesh, quality) => (quality === 'export' ? mesh : flatShaded(mesh.positions, mesh.triangles));
+
+const partsOf = (s) => memo(`parts|${flatKey(s)}|${s.colorId}`, () => shapeParts(s));
+
 // What an item prints, seen from above (worked out once, when first needed).
-const itemPieces = (it) => (it.pieces ??= shapePieces(it.s));
+const itemPieces = (it) => (it.pieces ??= memo(`pieces|${flatKey(it.s)}`, () => shapePieces(it.s)));
 
 // True when two items (seen from above) share real area, not just their boxes.
 function areasOverlap(a, b) {
   try {
-    const pa = itemPieces(a);
-    return piecesArea(pa) - piecesArea(subtractPieces(pa, itemPieces(b))) > 0.01;
+    const pa = itemPieces(a), pb = itemPieces(b);
+    return memo(`overlap|${listId(pa)}|${listId(pb)}`, () => piecesArea(intersectPieces(pa, pb)) > 0.01);
   } catch {
     return true;
   }
@@ -340,8 +448,8 @@ function areasOverlap(a, b) {
 // area less the area grown inward by the wall thickness. Returns [] when nothing is hollow (the
 // inside is narrower than two walls), so the shape is built solid.
 function shellItems(s, base, wall, { floor, ceiling }) {
-  const parts = isClosed(s) && (isFilled(s) || hasLine(s)) ? shapeParts(s) : [];
-  const total = shapePieces(s);
+  const parts = isClosed(s) && (isFilled(s) || hasLine(s)) ? partsOf(s) : [];
+  const total = itemPieces({ s });
   const inner = growPieces(total, -wall, 'sharp');
   if (!total.length || piecesArea(inner) < 0.01) return [];
   const out = [];
@@ -395,7 +503,7 @@ function edgeSteps(edge, t, step) {
 
 // One shape's items, cut into edge steps: each keeps what it prints, inside the pulled-in outline.
 function edgeItems(s, own, edge, step) {
-  const total = shapePieces(s);
+  const total = itemPieces({ s });
   const inner = new Map();
   const insetOf = (d) => { if (!inner.has(d)) inner.set(d, growPieces(total, -d, 'round')); return inner.get(d); };
   const out = [];
@@ -511,7 +619,7 @@ function profiledSection(s, z, cache) {
   }
   const f = formScale(formOf(s), u);
   if (f < 1e-3) return [];
-  cache.parts ??= isClosed(s) && (isFilled(s) || hasLine(s)) ? shapeParts(s) : [];
+  cache.parts ??= isClosed(s) && (isFilled(s) || hasLine(s)) ? partsOf(s) : [];
   return cache.parts.map((p) => ({ colorId: p.colorId, pieces: scalePieces(p.pieces, [s.x, s.y], f) }));
 }
 
@@ -632,7 +740,7 @@ function tiltSolid(solid, td) {
 // What one shape prints as flat items (before any tilt), for the stepped fallback.
 function plainItems(s, base) {
   if (!isClosed(s) || (isFilled(s) && !hasLine(s))) return [{ ...base, colorId: s.colorId }];
-  return shapeParts(s).map((part) => ({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true }));
+  return partsOf(s).map((part) => ({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true }));
 }
 
 // A shape as CAD solids, untilted: [{ colorId, solid }]. Exact where that's quick and sure,
@@ -670,13 +778,101 @@ function shapeSolids(s, step) {
   const solids = [];
   for (const it of list) {
     const pieces = itemPieces(it);
-    if (pieces.length) solids.push({ colorId: it.colorId, solid: piecesDrawing(pieces).sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0) });
+    for (const pc of pieces) solids.push({ colorId: it.colorId, solid: pieceSolid(pc, it.z0, it.z1) });
   }
   if (!solids.length) throw new Error('it has no area');
   return { solids, stepped: true };
 }
 
 const reach3d = (a, box, z0, z1) => boxesOverlap(a.box, box) && Math.min(a.z1, z1) - Math.max(a.z0, z0) > EPS;
+
+// ---------- shapes that stand alone ----------
+// Made once around the origin (no position, spin or color) and then put in place, so moving or
+// turning a shape, or having several alike, costs nothing.
+const atOrigin = (s) => ({
+  ...s, x: 0, y: 0, z: 0, rotation: 0, flatKey: undefined, solidKey: undefined, worldKey: undefined,
+  ...(s.revolveData ? { revolveData: { ...s.revolveData, center: [0, 0], start: 0 } } : {}),
+});
+
+// The outline of a shape with straight edges only, as pieces around the origin, or null when it
+// has true curves. Extruding it needs no CAD engine: the triangles are the same, exactly.
+function straightPieces(s0) {
+  if (s0.type === 'ellipse' || !isClosed(s0)) return null;
+  if (s0.type === 'rect' && Math.min(s0.params.cornerRadius || 0, s0.width / 2 - 0.001, s0.height / 2 - 0.001) > 0.01) return null;
+  if (hasPieces(s0)) {
+    const own = localPieces(s0);
+    if (!own.length) throw new Error('it has no outline');
+    if (own.some((pc) => crossesItself(pc.outer))) throw new Error('an outline crosses itself');
+    const pieces = itemPieces({ s: s0 });
+    if (!pieces.length) throw new Error('it has no outline');
+    return pieces;
+  }
+  const pts = localOutline(s0);
+  if (crossesItself(pts)) throw new Error('its outline crosses itself; move a point so the edges no longer cross');
+  return [{ outer: cleanRing(pts), holes: [] }];
+}
+
+// The item's CAD solid around the origin (remembered: clone it before moving it).
+const originSolid = (it) => memo(`solid|${solidKey(it.s)}`, () => {
+  const s0 = atOrigin(it.s);
+  if (it.exact) return { solid: profiledExact(s0)() };
+  const solid = shapeDrawing(s0).sketchOnPlane('XY', 0).extrude(s0.thickness);
+  return { solid: it.edge ? edgeSolid(solid, { edge: it.edge, z0: 0, z1: s0.thickness }) : solid };
+}).solid;
+
+// The mesh of an item that overlaps nothing, in place. Throws when it can't be made.
+function aloneMesh(it, cut3d, quality) {
+  const { s } = it;
+  const by = cut3d?.reaching(it.box, it.z0, it.z1) || [];
+  const flat = it.parts || !isClosed(s); // lines: pieces that are already where they belong
+  if (flat) {
+    const pieces = itemPieces(it);
+    if (!pieces.length) throw new Error('it has no outline');
+    return finish(by.length ? cutSlab(pieces, it.z0, it.z1, cut3d, quality) : prismMesh(pieces, it.z0, it.z1), quality);
+  }
+  const rd = it.exact && s.revolveData;
+  const place = rd ? { x: rd.center[0], y: rd.center[1], z: it.z0, turn: rd.start || 0 } : { x: s.x, y: s.y, z: it.z0, turn: s.rotation || 0 };
+  if (by.length) {
+    return memo(`cutsolid|${quality}|${worldKey(s)}|${by.map((c) => c.key)}`, () => {
+      let solid = originSolid(it).clone();
+      if (place.turn) solid = solid.rotate(place.turn, [0, 0, 0], [0, 0, 1]);
+      return fullMesh(cutBy(solid.translate([place.x, place.y, place.z]), by), quality);
+    });
+  }
+  const mesh = memo(`alone|${quality}|${solidKey(s)}`, () => {
+    const pieces = it.exact || it.edge ? null : straightPieces(atOrigin(s));
+    return pieces ? finish(prismMesh(pieces, 0, s.thickness), quality) : fullMesh(originSolid(it), quality);
+  });
+  return placed(mesh, place);
+}
+
+const fullMesh = (solid, quality) => (quality === 'export' ? exportMesh(solid) : previewMesh(solid));
+
+// A copy of a mesh made around the origin, turned (degrees) and moved to where it stands.
+function placed(mesh, { x, y, z, turn }) {
+  const a = (turn * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+  const move = (from, dx, dy, dz) => {
+    const out = new Float32Array(from.length);
+    for (let i = 0; i < from.length; i += 3) {
+      out[i] = from[i] * c - from[i + 1] * sn + dx;
+      out[i + 1] = from[i] * sn + from[i + 1] * c + dy;
+      out[i + 2] = from[i + 2] + dz;
+    }
+    return out;
+  };
+  if (!mesh.vertices) return { positions: move(mesh.positions, x, y, z), triangles: mesh.triangles };
+  return { vertices: move(mesh.vertices, x, y, z), normals: move(mesh.normals, 0, 0, 0), triangles: mesh.triangles };
+}
+
+// Height steps made for a shape (kind: which way), remembered without what belongs to this build.
+function stepItems(kind, it, step, make) {
+  const { s, box, overlap } = it;
+  const list = memo(`steps|${kind}|${step}|${worldKey(s)}`, () => make().map((o) => {
+    const { s: _s, box: _box, overlap: _overlap, ...own } = o;
+    return own;
+  }));
+  return list.map((o) => ({ ...o, s, box, ...(overlap ? { overlap } : {}) }));
+}
 
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
 function buildModel(shapes, quality) {
@@ -700,12 +896,12 @@ function buildModel(shapes, quality) {
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
     if (isProfiled(s)) {
       try {
-        const steps = () => profiledItems(s, base, step).map((it) => ({ ...it, profiled: true }));
+        const steps = () => stepItems('profile', base, step, () => profiledItems(s, base, step)).map((it) => ({ ...it, profiled: true }));
         const exactSolid = isCutter(s) ? null : profiledExact(s);
         if (exactSolid) {
           const rd = s.revolveData;
           // Seen from above (for overlap tests): its widest circle, or its outline.
-          const pieces = rd ? [{ outer: circlePoints(rd.center, rd.rmax), holes: [] }] : undefined;
+          const pieces = rd ? memo(`disc|${rd.center}|${rd.rmax}`, () => [{ outer: circlePoints(rd.center, rd.rmax), holes: [] }]) : undefined;
           items.push({ ...base, colorId: s.colorId, exact: exactSolid, stepsAlt: steps, profiled: true, ...(pieces ? { pieces } : {}) });
         } else {
           const list = steps();
@@ -722,7 +918,7 @@ function buildModel(shapes, quality) {
     if (layers) {
       try {
         const n = items.length;
-        items.push(...shellItems(s, base, shell.wall, layers));
+        items.push(...stepItems('shell', base, step, () => shellItems(s, base, shell.wall, layers)));
         if (items.length > n) continue;
       } catch (err) {
         problems.push({ id: s.id, name: s.name, message: `could not be shelled: ${err.message || 'its outline may cross itself'}` });
@@ -733,7 +929,7 @@ function buildModel(shapes, quality) {
     // Unfilled or lined: one item per color it prints (fill, then the line on top). An unfilled
     // shape prints only its line, a thin wall; a guide (no fill, no line) prints nothing.
     try {
-      for (const part of shapeParts(s)) items.push({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true });
+      for (const part of partsOf(s)) items.push({ ...base, colorId: part.colorId, pieces: part.pieces, parts: true });
     } catch (err) {
       problems.push({ id: s.id, name: s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
     }
@@ -742,7 +938,7 @@ function buildModel(shapes, quality) {
   // Edged shapes: one plain item tries the exact fillet/chamfer (below); others go in steps now.
   const stepsFor = (it) => {
     try {
-      return edgeItems(it.s, [{ ...it, edge: undefined }], it.edge, step);
+      return stepItems('edge', it, step, () => edgeItems(it.s, [{ ...it, edge: undefined }], it.edge, step));
     } catch (err) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not round its edges: ${err.message || 'its outline may cross itself'}` });
       return [{ ...it, edge: undefined }];
@@ -759,7 +955,7 @@ function buildModel(shapes, quality) {
       const own = items.filter((o) => o.s === it.s);
       if (own.length === 1 && !it.parts && exactEdgeOk(it.s) && !isCutter(it.s)) { list.push({ ...it, edge }); continue; }
       try {
-        list.push(...edgeItems(it.s, own, edge, step));
+        list.push(...stepItems('edge', it, step, () => edgeItems(it.s, own, edge, step)));
       } catch (err) {
         problems.push({ id: it.s.id, name: it.s.name, message: `could not round its edges: ${err.message || 'its outline may cross itself'}` });
         list.push(...own);
@@ -775,68 +971,45 @@ function buildModel(shapes, quality) {
   const overlaps = (a, b) => Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0) > EPS && boxesOverlap(a.box, b.box);
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
+      if (items[i].overlap && items[j].overlap) continue; // both known already
       if (overlaps(items[i], items[j]) && areasOverlap(items[i], items[j])) { items[i].overlap = true; items[j].overlap = true; }
     }
   }
 
-  const outputs = []; // { colorId, mesh }
+  const outputs = []; // { colorId, layerId, mesh } (meshes may be remembered ones: never changed)
   let exact = 0;
 
   // Tilted cutters: exact solids turned into place. They cut whatever they reach, in 3D.
-  const cutters3d = []; // { s, solid, box, z0, z1 }
+  const cutters3d = []; // { key, s, solid, box, z0, z1 }
   for (const s of tilted.filter(isCutter)) {
     try {
-      const { solids } = shapeSolids(s, step);
-      const ghosts = [];
-      for (const { solid } of solids) {
-        const placed = tiltSolid(solid, s.tiltData);
-        cutters3d.push({ s, solid: placed, box: s.tiltData.box, z0: s.tiltData.z0, z1: s.tiltData.z1 });
-        if (quality !== 'export') ghosts.push(meshOf(placed, quality));
+      const solids = memo(`cutter|${step}|${tiltKey(s)}`, () => shapeSolids(s, step).solids.map(({ solid }) => ({ solid: tiltSolid(solid, s.tiltData) })));
+      solids.forEach(({ solid }, i) => cutters3d.push({ key: `${tiltKey(s)}.${i}`, s, solid, box: s.tiltData.box, z0: s.tiltData.z0, z1: s.tiltData.z1 }));
+      if (quality !== 'export' && solids.length) {
+        const ghost = memo(`ghost|${tiltKey(s)}`, () => finish(concatMeshes(solids.map(({ solid }) => meshOf(solid, quality))), quality));
+        outputs.push({ colorId: CUT_ID, layerId: s.layerId ?? null, mesh: ghost });
       }
-      if (ghosts.length) outputs.push({ colorId: CUT_ID, layerId: s.layerId ?? null, mesh: ghosts.length === 1 ? ghosts[0] : concatMeshes(ghosts) });
     } catch (err) {
       problems.push({ id: s.id, name: s.name, message: `could not be made a tilted cutter: ${err.message || 'its outline may cross itself'}` });
     }
   }
   const cut3d = cutters3d.length ? {
-    reaches: (box, z0, z1) => cutters3d.some((c) => reach3d(c, box, z0, z1)),
-    apply: (solid, box, z0, z1) => {
-      for (const c of cutters3d) if (reach3d(c, box, z0, z1)) solid = solid.cut(c.solid);
-      return solid;
-    },
+    key: cutters3d.map((c) => c.key).join(),
+    reaching: (box, z0, z1) => cutters3d.filter((c) => reach3d(c, box, z0, z1)),
   } : null;
-  const cutExact = (solid, it) => (cut3d && cut3d.reaches(it.box, it.z0, it.z1) ? cut3d.apply(solid, it.box, it.z0, it.z1) : solid);
   const late = []; // edged items the CAD engine couldn't round: built in steps with the bands
   for (const it of items) {
     if (it.overlap || it.stepped) continue;
-    if (it.exact) {
-      try {
-        const solid = cutExact(it.exact(), it);
-        outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
-        exact++;
-      } catch (err) {
-        log(`exact solid failed for ${it.s.name}, using steps:`, err?.message || err);
-        late.push(...it.stepsAlt());
-      }
-      continue;
-    }
     try {
-      const drawing = it.parts ? piecesDrawing(it.pieces) : shapeDrawing(it.s);
-      let solid = drawing.sketchOnPlane('XY', it.z0).extrude(it.z1 - it.z0);
-      if (it.edge) {
-        try {
-          solid = edgeSolid(solid, it);
-        } catch (err) {
-          log(`exact ${it.edge.kind} failed for ${it.s.name}, using steps:`, err?.message || err);
-          late.push(...stepsFor(it));
-          continue;
-        }
-      }
-      solid = cutExact(solid, it);
-      outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: quality === 'export' ? exportMesh(solid) : previewMesh(solid) });
+      outputs.push({ colorId: it.colorId, layerId: it.s.layerId ?? null, mesh: aloneMesh(it, cut3d, quality) });
       exact++;
     } catch (err) {
-      problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+      if (it.exact || it.edge) {
+        log(`exact ${it.edge?.kind || 'solid'} failed for ${it.s.name}, using steps:`, err?.message || err);
+        late.push(...(it.exact ? it.stepsAlt() : stepsFor(it)));
+      } else {
+        problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
+      }
     }
   }
   const tExact = performance.now();
@@ -853,7 +1026,7 @@ function buildModel(shapes, quality) {
       problems.push({ id: it.s.id, name: it.s.name, message: `could not be made solid: ${err.message || 'its outline may cross itself'}` });
     }
   }
-  for (const m of bandMeshes(banded, cut3d, quality)) outputs.push({ colorId: m.colorId, layerId: m.layerId, mesh: { positions: m.positions, triangles: m.triangles } });
+  for (const m of bandMeshes(banded, cut3d, quality)) outputs.push(m);
   const tBands = performance.now();
 
   // Tilted shapes that print: turned into place, then cut by every cutter that reaches them (tilted
@@ -861,7 +1034,8 @@ function buildModel(shapes, quality) {
   let straightCutters = null;
   const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && s.type !== 'mesh' && s.thickness > 0).flatMap((s) => {
     try {
-      return shapeSolids(s, step).solids.map(({ solid }) => ({ s, solid, box: footprint(s), z0: s.z, z1: s.z + s.thickness }));
+      return memo(`straightcut|${step}|${worldKey(s)}`, () => shapeSolids(s, step).solids)
+        .map(({ solid }, i) => ({ key: `${worldKey(s)}.${i}`, s, solid, box: footprint(s), z0: s.z, z1: s.z + s.thickness }));
     } catch (err) {
       problems.push({ id: s.id, name: s.name, message: `can't cut tilted shapes: ${err.message || 'its outline may cross itself'}` });
       return [];
@@ -870,15 +1044,15 @@ function buildModel(shapes, quality) {
   for (const s of tilted.filter((x) => !isCutter(x))) {
     const td = s.tiltData;
     try {
-      const { solids } = shapeSolids(s, step);
       const cutters = [...cutters3d, ...straightCuts()].filter((c) => reach3d(c, td.box, td.z0, td.z1));
-      const perColor = new Map();
-      for (const { colorId, solid } of solids) {
-        let placed = tiltSolid(solid, td);
-        for (const c of cutters) placed = placed.cut(c.solid);
-        perColor.set(colorId, [...(perColor.get(colorId) || []), meshOf(placed, quality)]);
-      }
-      for (const [colorId, list] of perColor) outputs.push({ colorId, layerId: s.layerId ?? null, mesh: list.length === 1 ? list[0] : concatMeshes(list) });
+      const meshes = memo(`tilted|${quality}|${tiltKey(s)}|${cutters.map((c) => c.key)}`, () => {
+        const perColor = new Map();
+        for (const { colorId, solid } of shapeSolids(s, step).solids) {
+          perColor.set(colorId, [...(perColor.get(colorId) || []), meshOf(cutBy(tiltSolid(solid, td), cutters), quality)]);
+        }
+        return [...perColor].map(([colorId, list]) => ({ colorId, mesh: finish(concatMeshes(list), quality) }));
+      });
+      for (const { colorId, mesh } of meshes) outputs.push({ colorId, layerId: s.layerId ?? null, mesh });
       exact++;
       const other = [...items.filter((o) => !o.cutter), ...tilted.filter((o) => o !== s && !isCutter(o)).map((o) => ({ s: o, colorId: o.colorId, box: o.tiltData.box, z0: o.tiltData.z0, z1: o.tiltData.z1 }))]
         .find((o) => o.s !== s && o.colorId !== s.colorId && reach3d(o, td.box, td.z0, td.z1));
@@ -893,23 +1067,24 @@ function buildModel(shapes, quality) {
     if (cutters3d.some((c) => reach3d(c, mi.box, mi.z0, mi.z1))) problems.push({ id: mi.s.id, name: mi.s.name, message: 'is reached by a tilted cutter: imported models aren\'t cut yet' });
     const other = [...items, ...meshItems].find((o) => o !== mi && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
-    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: new Uint32Array(mi.triangles) } });
+    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: mi.triangles } });
   }
 
-  // Export: one mesh per color (3MF part). Preview: one flat-shaded part per output.
+  // Export: one mesh per color (3MF part). Preview: one flat-shaded part per output. Everything
+  // handed over is a copy: the page takes the arrays, and the remembered ones stay here.
   const parts = [];
   let triangles = 0;
+  const perColor = new Map();
   for (const o of outputs) {
     if (o.colorId === CUT_ID && quality === 'export') continue; // cutters print nothing
     triangles += o.mesh.triangles.length / 3;
-    if (quality === 'export') {
-      const part = parts.find((p) => p.colorId === o.colorId);
-      if (part) Object.assign(part, appendMesh(part, o.mesh));
-      else parts.push({ colorId: o.colorId, positions: o.mesh.positions, triangles: o.mesh.triangles });
-    } else {
-      parts.push({ colorId: o.colorId, layerId: o.layerId, ...(o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles)) });
+    if (quality === 'export') perColor.set(o.colorId, [...(perColor.get(o.colorId) || []), o.mesh]);
+    else {
+      const { vertices, normals, triangles: tris } = o.mesh.vertices ? o.mesh : flatShaded(o.mesh.positions, o.mesh.triangles);
+      parts.push({ colorId: o.colorId, layerId: o.layerId, vertices: vertices.slice(), normals: normals.slice(), triangles: tris.slice() });
     }
   }
+  for (const [colorId, meshes] of perColor) parts.push({ colorId, ...concatMeshes(meshes) });
   const colors = new Set(parts.map((p) => p.colorId).filter((c) => c !== CUT_ID)).size;
   const buildMs = Math.round(performance.now() - t0);
   const timing = { exact, exactMs: Math.round(tExact - t0), banded: banded.length, bandMs: Math.round(tBands - tExact) };
@@ -926,6 +1101,7 @@ self.onmessage = async (ev) => {
       await loadEngine();
       for (const [mid, m] of Object.entries(ev.data.meshes || {})) meshStore.set(mid, m);
       const result = buildModel(ev.data.shapes, ev.data.quality);
+      endBuild();
       const transfer = result.parts.flatMap((p) => Object.values(p).filter((v) => v?.buffer).map((v) => v.buffer));
       self.postMessage({ id, ok: true, result }, transfer);
     } else {

@@ -7,9 +7,17 @@ import { shapePieces, outlinePieces } from '../core/shapeOps.js';
 import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, tiltData, solidSpan } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
+import { createMemo, createIds } from './buildCache.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('model');
+
+// What a shape's outline depends on, apart from where it stands: the worker reuses whatever it
+// made for the same key. Long point lists count by identity (see createIds), which is quick.
+const listId = createIds();
+const POINT_LISTS = new Set(['pieces', 'nodes', 'more', 'pts']);
+const geoKey = (s) => `${s.type}|${s.width}|${s.height}|${JSON.stringify(s.params, (k, v) => (POINT_LISTS.has(k) && v ? `#${listId(v)}` : v))}`;
+const mirrored = createMemo(); // face-down: mirrored outlines, kept between builds
 
 // Shapes for the 3D build, bottom of the stack first, with their resolved base heights. The
 // preview follows what's shown (solo included); the export takes every visible layer. Face-down
@@ -19,7 +27,8 @@ export function modelShapes({ forExport = false } = {}) {
   const shapes = appState.doc.shapes
     .filter((s) => (forExport ? isExported(s) : isShown(s)))
     .map((s) => {
-      const c = { ...structuredClone(s), z: heights.get(s.id) ?? 0 };
+      // A copy for this build (postMessage copies the point lists; nothing here changes them).
+      const c = { ...s, z: heights.get(s.id) ?? 0 };
       // Revolve and sweep are worked out here, from the shape as designed (face-down flips them).
       const rd = revolveData(c), sd = sweepData(c);
       if (rd) c.revolveData = rd;
@@ -28,10 +37,14 @@ export function modelShapes({ forExport = false } = {}) {
       if (td) c.tiltData = { m: td.m, center: td.center, dz: td.dz, z0: td.z0, z1: td.z1, box: bbox(td.rings[0]) };
       return c;
     });
-  if (!appState.doc.faceDown) return shapes;
+  if (!appState.doc.faceDown) return shapes.map(withKey);
   const total = Math.max(0, ...shapes.map((s) => (s.tiltData ? s.tiltData.z1 : s.z + s.thickness)));
-  return shapes.map((s) => faceDown(s, total));
+  const out = shapes.map((s) => withKey(faceDown(s, total)));
+  mirrored.endBuild();
+  return out;
 }
+
+const withKey = (s) => ({ ...s, geoKey: geoKey(s) });
 
 function bbox(ring) {
   const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
@@ -82,8 +95,10 @@ function faceDown(s, total) {
   if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
   const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();
   // Closed shapes keep their fill and line settings: mirror the outline, not what it prints.
-  const pieces = (isClosed(s) ? outlinePieces(s) : shapePieces(s)).map((pc) => ({ outer: mirror(pc.outer), holes: pc.holes.map(mirror) }));
-  return { ...s, ...regionFromWorldPieces(pieces), type: 'region', z };
+  const region = mirrored.memo(`${geoKey(s)}|${s.x}|${s.y}|${s.rotation || 0}`, () => regionFromWorldPieces(
+    (isClosed(s) ? outlinePieces(s) : shapePieces(s)).map((pc) => ({ outer: mirror(pc.outer), holes: pc.holes.map(mirror) })),
+  ));
+  return { ...s, ...region, type: 'region', z };
 }
 
 // How the design maps onto the print as shown in the 3D view: face-down turns it over around the
@@ -132,7 +147,8 @@ export function createPreviewBuilder({ viewport, onResult, onError }) {
     }
   }
 
-  function schedule(delay = 250) {
+  // Wait for a pause in the edits: about as long as a build takes, so quick ones show at once.
+  function schedule(delay = Math.min(250, Math.max(40, appState.preview.buildMs || 0))) {
     clearTimeout(timer);
     timer = setTimeout(run, delay);
   }
