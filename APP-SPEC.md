@@ -62,7 +62,7 @@ Built in milestones, with the core loop first, so there's a usable app early.
 **Milestone D: 3D tools (0.7–0.9)**
 19. **Move / rotate / scale in 3D** with handles, drop to plate and lay on face.
 20. **Negative parts:** mark a shape as a hole or cutter, such as a keychain hole.
-21. **3D primitives:** box, cylinder, sphere, cone, torus, tube.
+21. **3D primitives:** box, cylinder, cone, pyramid, sphere, dome, tube, ring (torus), wedge.
 22. **Revolve / sweep:** spin a 2D profile around an axis, or sweep it along a path, for vases and rings.
 23. **Fillet / chamfer** on exact CAD edges (disabled in easyCAD3D).
 

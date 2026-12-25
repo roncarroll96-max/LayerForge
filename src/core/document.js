@@ -30,6 +30,9 @@ export const TYPE_LABELS = {
   pyramid: 'Pyramid',
   sphere: 'Sphere',
   dome: 'Dome',
+  tube: 'Tube',
+  ring: 'Ring',
+  wedge: 'Wedge',
 };
 
 // Default thicknesses: a shape on the plate is a base layer, a shape on another shape is a color layer.

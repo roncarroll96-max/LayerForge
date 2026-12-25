@@ -643,6 +643,7 @@ export function initEdit3d(viewport, sidePanel) {
   const FORM_LABELS = { none: 'Straight (flat top)', taper: 'Taper (cone, pyramid)', sphere: 'Sphere (round both ways)', dome: 'Dome (round top)' };
   function renderForm(shapes) {
     sectionHead('Form');
+    if (shapes.every(isRound)) return renderRound(shapes);
     if (shapes.some((s) => revolveOf(s) || sweepOf(s))) return note('Revolved and swept shapes take their form from their profile (Revolve / Sweep tab).');
     if (!shapes.every(canForm)) return note(shapes.some((s) => s.type === 'mesh') ? 'Imported models keep their own form.' : 'Open lines can\'t take a form: close them first.');
     const ids = shapes.map((s) => s.id);
@@ -676,6 +677,31 @@ export function initEdit3d(viewport, sidePanel) {
       note('It is squashed: its thickness differs from its width.');
       sidePanel.appendChild(fix);
     }
+  }
+
+  // Tubes and rings: a bar run around a circle. Their sizes as you would measure them.
+  const isRound = (s) => s.type === 'ellipse' && !!sweepOf(s) && Math.abs(s.width - s.height) < 1e-3;
+  function renderRound(shapes) {
+    const ids = shapes.map((s) => s.id);
+    const same = (of) => { const v = shapes.map((s) => Math.round(of(s) * 1000) / 1000); return v.every((x) => x === v[0]) ? v[0] : ''; };
+    // The bar must leave a hole in the middle.
+    const resize = (outside, wall) => {
+      if (shapes.some((s) => !(wall(s) > 0) || outside(s) <= wall(s) * 2)) { setStatus('The wall must be more than 0 mm and leave a hole in the middle', true); renderSidePanel(); return; }
+      updateShapes(ids, (s) => {
+        const o = outside(s), w = wall(s);
+        // A round bar stays round.
+        if (s.sweep.profile === 'round' && Math.abs(s.thickness - s.sweep.width) < 1e-3) s.ownThickness = w;
+        s.sweep = { ...s.sweep, width: w };
+        s.width = s.height = o - w;
+      });
+    };
+    const outer = (s) => s.width + s.sweep.width, bar = (s) => s.sweep.width;
+    sidePanel.append(
+      numRow('Outside Ø', 'How wide it is, edge to edge', same(outer), 'mm', (v) => resize(() => v, bar)),
+      numRow('Wall width', 'How thick the wall or bar is; the outside stays the same', same(bar), 'mm', (v) => resize(outer, () => v), { step: '0.2' }),
+    );
+    const inside = same((s) => s.width - s.sweep.width);
+    note(`${inside === '' ? '' : `Inside Ø ${fmt(inside)} mm. `}More bar shapes are in the Revolve / Sweep tab.`);
   }
 
   // ---------- cutter ----------
@@ -927,12 +953,17 @@ export function initEdit3d(viewport, sidePanel) {
     pyramid: { type: 'rect', params: { cornerRadius: 0 }, thickness: 20, form: { kind: 'taper', top: 0 } },
     sphere: { type: 'ellipse', params: {}, thickness: 20, form: { kind: 'sphere' } },
     dome: { type: 'ellipse', params: {}, thickness: 10, form: { kind: 'dome' } },
+    // A bar run around a circle: the circle is the middle of the wall.
+    tube: { type: 'ellipse', params: {}, width: 18, height: 18, thickness: 20, sweep: { profile: 'square', width: 2 } },
+    ring: { type: 'ellipse', params: {}, width: 15, height: 15, thickness: 5, sweep: { profile: 'round', width: 5 } },
+    // A triangle stood on its side: its thickness is the depth of the wedge.
+    wedge: { type: 'path', params: { closed: true, nodes: [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5]].map((p) => ({ p, i: null, o: null })) }, thickness: 20, tilt: { x: 90, y: 0 } },
   };
   for (const b of document.querySelectorAll('[data-add3d]')) {
     b.addEventListener('click', () => {
       const kind = b.dataset.add3d;
       const { thickness, ...p } = PRIMITIVES[kind];
-      const shape = addShape({ ...structuredClone(p), x: 0, y: 0, width: 20, height: 20, ownThickness: thickness, thickness, nameKind: kind });
+      const shape = addShape({ x: 0, y: 0, width: 20, height: 20, ...structuredClone(p), ownThickness: thickness, thickness, nameKind: kind });
       setSelection([shape.id]);
       setStatus(`Added ${shape.name} in the middle of the plate · change its size with Scale (R) or in the panel`);
     });
