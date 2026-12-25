@@ -235,7 +235,7 @@ export function roundCirclesSelected(tol) {
 // A shape's outline mirrored left-right in its own frame (before rotation). Rectangles, ellipses,
 // polygons and stars are already symmetric that way; paths and regions mirror their points.
 const mirrorPt = (p) => (p ? [-p[0], p[1]] : p);
-function mirrorLocalX(sh) {
+export function mirrorLocalX(sh) {
   const p = sh.params;
   if (sh.type === 'path') {
     const flipNodes = (list) => list.map((n) => ({ ...n, p: mirrorPt(n.p), i: mirrorPt(n.i), o: mirrorPt(n.o) }));

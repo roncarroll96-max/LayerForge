@@ -26,6 +26,7 @@ function imported(...parts) {
 }
 const MODELS = {
   tee: () => imported(box(0, 0, 0, 6, 6, 20), box(0, 0, 18, 40, 6, 4)), // a post with a crossbar, 22 mm high
+  hook: () => imported(box(0, 0, 0, 24, 10, 6), box(-8, 9, 0, 8, 8, 6), box(9, 0, 6, 6, 10, 10)), // different every way round
   damaged: () => { const b = box(0, 0, 0, 20, 20, 20); return imported({ v: b.v, t: b.t.filter((_, i) => i % 9 > 2) }); }, // triangles missing
 };
 
@@ -137,3 +138,38 @@ export async function floodFill() {
   }
   return cells.reduce((n, v) => n + (v === 1), 0) * h ** 3;
 }
+
+// Which of these points ([x, y, z]) are inside the finished model, any color.
+export async function solidAt(points) {
+  const { parts, problems } = await cad.buildModel(modelShapes({ forExport: true }), 'export');
+  if (problems.some((p) => !p.floating)) throw new Error(problems.map((p) => p.message).join());
+  const inside = points.map(() => 0);
+  for (const { positions: pos, triangles } of parts) {
+    for (let t = 0; t < triangles.length; t += 3) {
+      const a = triangles[t] * 3, b = triangles[t + 1] * 3, c = triangles[t + 2] * 3;
+      const ax = pos[a], ay = pos[a + 1], ux = pos[b] - ax, uy = pos[b + 1] - ay, vx = pos[c] - ax, vy = pos[c + 1] - ay;
+      const det = ux * vy - uy * vx;
+      if (Math.abs(det) < 1e-9) continue;
+      for (let i = 0; i < points.length; i++) {
+        const px = points[i][0] - ax, py = points[i][1] - ay;
+        const u = (px * vy - py * vx) / det, v = (ux * py - uy * px) / det;
+        if (u < 0 || v < 0 || u + v > 1) continue;
+        if (pos[a + 2] + u * (pos[b + 2] - pos[a + 2]) + v * (pos[c + 2] - pos[a + 2]) > points[i][2]) inside[i] += Math.sign(det);
+      }
+    }
+  }
+  return inside.map((n) => n > 0);
+}
+
+// The 3D panel's commands.
+export async function arrange(name, ids, ...args) {
+  const { setSelection } = await import('/src/core/document.js');
+  setSelection(ids);
+  return (await import('/src/core/arrange3d.js'))[name](...args);
+}
+export const boxes = async () => {
+  const { solidBBox, solidSpan } = await import('/src/core/geometry.js');
+  const { appState } = await import('/src/core/appState.js');
+  return Object.fromEntries(appState.doc.shapes.map((s) => { const b = solidBBox([s]); return [s.name, [b.minX, b.maxX, b.minY, b.maxY, ...solidSpan(s)].map((v) => Math.round(v * 100) / 100 + 0)]; }));
+};
+export const keyShape = (id) => setState({ keyId: id });

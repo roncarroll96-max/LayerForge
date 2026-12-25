@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { appState, setState, subscribe } from '../core/appState.js';
 import {
-  setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes, addShape,
+  setKeyShape, setSelection, toggleInSelection, withGroups, selectedShapes, beginGesture, endGesture, deleteSelected, updateShapes, addShape,
 } from '../core/document.js';
 import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js';
 import {
@@ -22,7 +22,8 @@ import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, setTilt, scaleShapes3d, setLift } from '../core/transform3d.js';
 import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
-import { centerOnPlate } from '../core/shapeCommands.js';
+import { centerOnPlate, selectionUnits } from '../core/shapeCommands.js';
+import { align3d, canAlign, mirror3d } from '../core/arrange3d.js';
 import { openRepeat } from '../ui/repeatDialog.js';
 import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
@@ -388,6 +389,7 @@ export function initEdit3d(viewport, sidePanel) {
       return;
     }
     if (!shape) { if (!e.shiftKey) setSelection([]); return; }
+    setKeyShape(shape.id); // what "Line up" can go by
     if (e.altKey) return; // done on pointer down
     const unit = withGroups([shape.id]);
     if (e.shiftKey || e.ctrlKey || e.metaKey) { toggleInSelection(unit); return; }
@@ -529,6 +531,7 @@ export function initEdit3d(viewport, sidePanel) {
     repeat.title = 'Evenly spaced copies in a row, a grid or a circle';
     repeat.addEventListener('click', openRepeat);
     sidePanel.append(label, rest, center, repeat);
+    renderArrange();
     renderTilt(shapes);
     renderForm(shapes);
     renderShell(shapes);
@@ -564,6 +567,44 @@ export function initEdit3d(viewport, sidePanel) {
     input.addEventListener('keydown', (e) => e.stopPropagation());
     label.append(Object.assign(document.createElement('span'), { textContent: name }), input, Object.assign(document.createElement('span'), { className: 'unit', textContent: unit }));
     return label;
+  }
+
+  // ---------- line up and mirror ----------
+  // Named by what is on screen: face-down shows the design turned over, left and right swapped.
+  let mirrorWhere = 'own';
+  function renderArrange() {
+    const units = selectionUnits().length;
+    const flip = printFrame().flip;
+    const buttons = (list) => {
+      const grid = Object.assign(document.createElement('div'), { className: 'btn-grid' });
+      grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+      for (const { text, title, off, run } of list) {
+        const b = Object.assign(document.createElement('button'), { type: 'button', className: 'mini-btn', textContent: text, title, disabled: !!off });
+        b.addEventListener('click', () => setStatus(run()));
+        grid.append(b);
+      }
+      sidePanel.append(grid);
+    };
+    sectionHead('Line up');
+    const to = units > 1 ? appState.alignTo : 'plate';
+    if (units > 1) {
+      sidePanel.append(pickRow('To', 'What the objects line up to', { selection: 'Each other', key: 'The one clicked last (stays put)', plate: 'The build plate' }, to, (v) => { setState({ alignTo: v }); renderSidePanel(); }));
+    } else note('To the build plate. Select two or more to line them up with each other, heights too.');
+    const rows = [
+      ['x', [['min', 'Left', 'left sides'], ['mid', 'Center', 'middles, left to right'], ['max', 'Right', 'right sides']]],
+      ['y', [['min', 'Front', 'front sides'], ['mid', 'Middle', 'middles, front to back'], ['max', 'Back', 'back sides']]],
+    ];
+    if (units > 1) rows.push(['z', [['min', 'Bottoms', 'bottoms'], ['mid', 'Mid-height', 'middles, up and down'], ['max', 'Tops', 'tops']]]);
+    for (const [axis, edges] of rows) {
+      buttons(edges.map(([edge, text, what]) => {
+        const real = flip && axis !== 'y' ? { min: 'max', mid: 'mid', max: 'min' }[edge] : edge;
+        return { text, title: `Line up the ${what}`, off: !canAlign(axis, real, units, to), run: () => align3d(axis, real, to) };
+      }));
+    }
+    sectionHead('Mirror');
+    sidePanel.append(pickRow('Put it', 'Where the mirror image goes', { own: 'In place', plate: 'To the other side of the plate', copy: 'Copy to the other side of the plate' }, mirrorWhere, (v) => { mirrorWhere = v; }));
+    buttons([['x', 'Left–right', 'Swap left and right'], ['y', 'Front–back', 'Swap front and back'], ['z', 'Upside down', 'Swap top and bottom (always in place)']]
+      .map(([axis, text, title]) => ({ text, title, run: () => mirror3d(axis, mirrorWhere) })));
   }
 
   // ---------- tilt ----------

@@ -95,6 +95,10 @@ face-down printing and an exploded 3D view.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
   distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
   across. Esc clears, then leaves the tool.
+- **Line up** (3D panel): left/center/right, front/middle/back and bottom/mid-height/top, to each other,
+  to the one clicked last or to the build plate, by the objects as they stand (tilted too).
+- **Mirror** (3D panel): left-right, front-back or upside down, in place, to the other side of the plate
+  or as a copy there. Everything but text (convert it first).
 - **Section:** cuts the model open on screen, front to back, side to side or top to bottom, with a
   slider. Cut faces are filled in and Measure works on them. The export isn't changed.
 - **Repeat…** (3D panel, 2D Properties and right-click menu): evenly spaced copies in a row, a grid or a
