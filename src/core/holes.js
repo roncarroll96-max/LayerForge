@@ -93,10 +93,12 @@ const hexagon = (flats) => [flats, flats / Math.cos(Math.PI / 6)];
 export function materialAt([x, y], z, down) {
   const here = appState.doc.shapes.filter((s) => isShown(s) && !isCutter(s) && solidHit(s, [x, y], 0.01));
   const spans = here.map((s) => ({ s, span: solidSpan(s) }));
-  const face = spans.filter(({ span }) => Math.abs(span[down ? 1 : 0] - z) < 0.02).at(-1);
+  // An imported model can have flat faces at any height.
+  const face = spans.filter(({ span }) => Math.abs(span[down ? 1 : 0] - z) < 0.02).at(-1)
+    || spans.filter(({ s, span }) => s.type === 'mesh' && z > span[0] - 0.02 && z < span[1] + 0.02).at(-1);
   if (!face) return null;
   const far = down ? Math.min(...spans.map(({ span }) => span[0])) : Math.max(...spans.map(({ span }) => span[1]));
-  return { shape: face.s, z: face.span[down ? 1 : 0], room: Math.abs(z - far), model: face.s.type === 'mesh', tilted: !!tiltOf(face.s) };
+  return { shape: face.s, z: face.s.type === 'mesh' ? z : face.span[down ? 1 : 0], room: Math.abs(z - far), tilted: !!tiltOf(face.s) };
 }
 
 export const holeName = (kind, size) => ({
@@ -109,7 +111,6 @@ export const holeName = (kind, size) => ({
 export function placeHole(kind, size, h, [x, y], z, down) {
   const at = materialAt([x, y], z, down);
   if (!at) return { ok: false, text: 'Click a flat top or underside to put a hole there' };
-  if (at.model) return { ok: false, text: 'Imported models can\'t be cut yet' };
   const problem = holeProblem(kind, h, at.room);
   if (problem) return { ok: false, text: problem };
   const deep = Math.min(h.depth ?? Infinity, at.room);

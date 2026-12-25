@@ -93,7 +93,7 @@ face-down printing and an exploded 3D view.
   turns to lie on the build plate, as one solid thing, holes included.
 - **Hole (H):** ready-made holes (plain, screw, sunk socket head, countersunk, nut pocket, magnet,
   heat-set insert) with sizes from M2 to M8 and some extra room for printing. Click a flat top or
-  underside to cut one; it is a group of cutters. Not on sides, slopes or imported models yet.
+  underside to cut one; it is a group of cutters. Not on sides or slopes yet. Cutters cut imported models too.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
   distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
   across. Esc clears, then leaves the tool.

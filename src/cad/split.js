@@ -1,21 +1,12 @@
 // Cuts finished meshes in two along a flat plane and works out where pegs go. Runs in the CAD
 // worker. Everything is in the coordinates of the print as shown (the build plate at z = 0).
-//
-// Uses the Manifold library, loaded the first time something is split.
-import wasmUrl from 'manifold-3d/manifold.wasm?url';
+import { loadManifold, meshFrom, solidOf } from './meshCut.js';
 
 const WALL = 1;       // mm of material kept around and behind a peg hole
 const CHAMFER = 0.5;  // mm, the lead-in at a peg's end
 const HOLE_EXTRA = 0.5; // mm a hole is deeper than the peg reaches, so the parts close
 const AUTO_WIDTH = 5, AUTO_DEPTHS = [6, 4.5, 3], MIN_WIDTH = 1.5;
 const SIDES = 48;
-
-let ready = null;
-const load = () => (ready ??= import('manifold-3d').then(async ({ default: init }) => {
-  const lib = await init({ locateFile: () => wasmUrl });
-  lib.setup();
-  return lib;
-}).catch((err) => { ready = null; throw err; }));
 
 // Coordinates turned so that the cut is the plane w = 0, and back. A turn, not a mirror.
 const turnIn = ([x, y, z], axis, at) => (axis === 0 ? [y, z, x - at] : axis === 1 ? [z, x, y - at] : [x, y, z - at]);
@@ -32,23 +23,18 @@ const each = (from, turn) => {
 // Returns { pieces: [[{ colorId, volume, positions, triangles }], [...]] (before the cut, after it),
 // pegs: { centers: [[x, y, z]], width, depth, skipped } } or { error }.
 export async function splitMeshes(parts, axis, at, pegs) {
-  const { Manifold, Mesh } = await load();
+  const { Manifold } = await loadManifold();
   const made = [];
   const keep = (m) => { made.push(m); return m; };
   try {
     const halves = [[], []];
     for (const { colorId, positions, triangles } of parts) {
-      const mesh = new Mesh({ numProp: 3, vertProperties: each(positions, (p) => turnIn(p, axis, at)), triVerts: triangles.slice() });
-      mesh.merge();
-      let solid;
+      let whole;
       try {
-        solid = keep(new Manifold(mesh));
-        if (solid.status() !== 'NoError') throw new Error(solid.status());
+        whole = keep(solidOf({ positions: each(positions, (p) => turnIn(p, axis, at)), triangles }));
       } catch {
         return { error: 'It can\'t be split: a model in it has holes in its surface. Repair it and import it again.' };
       }
-      // Shapes are built in slabs that touch: made one body, without faces inside.
-      const whole = keep(Manifold.union(solid.decompose().map(keep)));
       const [after, before] = whole.splitByPlane([0, 0, 1], 0).map(keep);
       [before, after].forEach((m, i) => { if (!m.isEmpty() && m.volume() > 1e-3) halves[i].push({ colorId, solid: m }); });
     }
@@ -81,9 +67,8 @@ export async function splitMeshes(parts, axis, at, pegs) {
     }
     return {
       pieces: halves.map((half) => half.filter((p) => !p.solid.isEmpty()).map(({ colorId, solid }) => {
-        const { vertProperties, triVerts, numProp } = solid.getMesh();
-        if (numProp !== 3) throw new Error('unexpected mesh layout');
-        return { colorId, volume: solid.volume(), positions: each(vertProperties, (p) => turnOut(p, axis, at)), triangles: Uint32Array.from(triVerts) };
+        const { positions, triangles } = meshFrom(solid);
+        return { colorId, volume: solid.volume(), positions: each(positions, (p) => turnOut(p, axis, at)), triangles };
       })),
       pegs: placed && { centers: placed.spots.map(([u, v]) => turnOut([u, v, 0], axis, at)), width: placed.width, depth: placed.depth, skipped: placed.skipped },
     };

@@ -110,6 +110,13 @@ test('tilted, shelled and colored shapes', async ({ model }) => {
   }
 });
 
+test('a hollow model stays hollow', async ({ model }) => {
+  await model.open([{ id: 'hollow', model: 'hollow' }]);
+  const r = await model.split({ axis: 'x', at: 1 }, { kind: 'none' });
+  near(sum(parts(r)), 30 * 30 * 20 - 20 * 20 * 10 + 64, 0.001);
+  expect(parts(r)[0].openEdges).toBe(0);
+});
+
 test('only what the cut goes through, and what touches it', async ({ model }) => {
   const two = [{ id: 'A', x: -30 }, { id: 'OnA', x: -34, width: 4, height: 4, lift: 2 }, { id: 'B', x: 30 }].map((s) => ({ ...s, ownThickness: s.ownThickness || 8, ...(s.id === 'OnA' ? { lift: 8 } : {}) }));
   await model.open(two);

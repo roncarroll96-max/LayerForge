@@ -67,11 +67,10 @@ test('face-down: the hole goes in the side you click', async ({ app }) => {
   expect(c.slice(1)).toEqual([expect.closeTo(5, 0), 0]);
 });
 
-test('sides, slopes, imported models and thin plates are refused with a reason', async ({ app }) => {
+test('sides, slopes and thin plates are refused with a reason', async ({ app }) => {
   await start(app, { id: 'Thin', width: 20 }, { id: 'Cone', x: 40, type: 'ellipse', ownThickness: 20, form: { kind: 'taper', top: 0 } }, { id: 'Tee', x: -50, model: 'tee' });
   const why = async (p, text) => { await click(app, p); await expect(app.locator('body')).toContainText(text); };
   await why([0, 5, 2], 'only 2 mm thick here');
   await why([44, 3, 10], 'Click a flat top or underside');
-  await why([-55, 0, 22], 'Imported models can\'t be cut yet');
   expect((await state(app)).shapes).toHaveLength(3);
 });

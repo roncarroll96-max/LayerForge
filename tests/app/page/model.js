@@ -27,6 +27,7 @@ function imported(...parts) {
 const MODELS = {
   tee: () => imported(box(0, 0, 0, 6, 6, 20), box(0, 0, 18, 40, 6, 4)), // a post with a crossbar, 22 mm high
   hook: () => imported(box(0, 0, 0, 24, 10, 6), box(-8, 9, 0, 8, 8, 6), box(9, 0, 6, 6, 10, 10)), // different every way round
+  hollow: () => { const o = box(0, 0, 0, 30, 30, 20), i = box(0, 0, 5, 20, 20, 10); return imported(o, { v: i.v, t: i.t.map((_, k) => i.t[k - (k % 3) + 2 - (k % 3)]) }, box(0, 0, 7, 4, 4, 4)); }, // a closed box, 5 mm walls, with a loose block inside
   damaged: () => { const b = box(0, 0, 0, 20, 20, 20); return imported({ v: b.v, t: b.t.filter((_, i) => i % 9 > 2) }); }, // triangles missing
 };
 

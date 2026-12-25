@@ -12,6 +12,7 @@ import {
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
+import { cutterSolid, loadManifold, manifoldReady, solidOf, subtractAll } from './meshCut.js';
 import { splitMeshes } from './split.js';
 import { findFloating, meshSlabs } from './floating.js';
 import { ShapeUtils, Vector2 } from 'three';
@@ -897,7 +898,7 @@ const meshSolid = (key, mesh, z0, z1, count) => meshSlabs(mesh, z0, z1, count, m
 const stepsIn = (h, most) => Math.max(1, Math.min(most, Math.ceil(h / 0.2)));
 
 // shapes: the drawn, untilted ones that could be built. tilted: [{ s, key, mesh, cut }], already
-// cut. models: imported meshes, which nothing cuts. cutters3d: the tilted cutters.
+// cut. models: imported meshes, already cut (then they have a cutKey). cutters3d: the tilted cutters.
 function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
   const solids = [
     ...shapes.filter((s) => !isCutter(s)).map((s) => ({
@@ -907,12 +908,12 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
       const { z0, z1, box } = s.tiltData;
       return { s, z0, z1, box, cut: true, whole: !cut && isWhole(s), slabs: meshSolid(key, mesh, z0, z1, stepsIn(z1 - z0, MAX_STEPS)) };
     }),
-    // A model counts as one body: its parts often only meet inside each other.
-    ...models.map((m) => {
-      const slabs = meshSolid(`${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
+    // An uncut model counts as one body: its parts often only meet inside each other.
+    ...models.filter((m) => m.triangles.length).map((m) => {
+      const slabs = meshSolid(m.cutKey || `${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
       // Where a file with holes in its surface gives no cross-section, its outline stands in.
       const filled = (lo, hi) => slabs(lo, hi).map((sl) => (sl.pieces.length ? sl : { ...sl, pieces: itemPieces({ s: m.s }) }));
-      return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: true, slabs: filled };
+      return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: !m.cutKey, slabs: m.cutKey ? slabs : filled };
     }),
   ];
   const cutters = [
@@ -931,6 +932,11 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
   if (out.length <= MAX_LISTED) return out;
   const rest = out.splice(MAX_LISTED - 1);
   return [...out, { id: rest[0].id, ids: rest.map((p) => p.id), name: `${rest.length} more shapes`, message: 'are floating or have floating parts', floating: true }];
+}
+
+// Models that something cuts need the mesh library; without it they stay whole, with a warning.
+async function prepare(shapes) {
+  if (shapes.some((s) => s.type === 'mesh') && shapes.some(isCutter)) await loadManifold().catch((err) => log('mesh library:', err?.message || err));
 }
 
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
@@ -1126,10 +1132,23 @@ function buildModel(shapes, quality) {
     }
   }
 
-  // Imported meshes are added as they are; they aren't trimmed against other colors yet.
+  // Imported meshes: cut by every cutter that reaches them, otherwise added as they are. They aren't trimmed against other colors yet.
   for (const mi of meshItems) {
-    if (cutters3d.some((c) => reach3d(c, mi.box, mi.z0, mi.z1))) problems.push({ id: mi.s.id, name: mi.s.name, message: 'is reached by a tilted cutter: imported models aren\'t cut yet' });
-    const other = [...items, ...meshItems].find((o) => o !== mi && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
+    const by = [...cutters3d, ...straightCuts()].filter((c) => reach3d(c, mi.box, mi.z0, mi.z1));
+    if (by.length) {
+      const own = `${worldKey(mi.s)}|${!!mi.s.flip}`, key = `modelcut|${own}|${by.map((c) => c.key)}`;
+      try {
+        if (!manifoldReady()) throw new Error('the cutting library did not load');
+        const cut = memo(key, () => subtractAll(memo(`modelsolid|${own}`, () => ({ solid: solidOf(mi) })).solid, by.map((c) => memo(`modelcutter|${c.key}`, () => ({
+          solid: cutterSolid(meshOf(c.solid, 'export'), c.s.tiltData ? c.s.tiltData.m.map((row) => row[2]) : [0, 0, 1]),
+        })).solid)));
+        Object.assign(mi, cut, { cutKey: key });
+      } catch (err) {
+        problems.push({ id: mi.s.id, name: mi.s.name, message: `can't be cut: ${err.message || 'its surface may have holes'}` });
+      }
+    }
+    if (!mi.triangles.length) continue;
+    const other = [...items, ...meshItems].find((o) => o !== mi && !o.cutter && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
     outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: mi.triangles } });
   }
@@ -1176,6 +1195,7 @@ self.onmessage = async (ev) => {
     } else if (type === 'buildModel') {
       await loadEngine();
       for (const [mid, m] of Object.entries(ev.data.meshes || {})) meshStore.set(mid, m);
+      await prepare(ev.data.shapes);
       const result = buildModel(ev.data.shapes, ev.data.quality);
       endBuild();
       const transfer = result.parts.flatMap((p) => Object.values(p).filter((v) => v?.buffer).map((v) => v.buffer));
@@ -1183,8 +1203,9 @@ self.onmessage = async (ev) => {
     } else if (type === 'split') {
       await loadEngine();
       for (const [mid, m] of Object.entries(ev.data.meshes || {})) meshStore.set(mid, m);
+      await prepare(ev.data.shapes);
       const { parts, problems } = buildModel(ev.data.shapes, 'export');
-      const broken = problems.find((p) => /^(could not be|is missing)/.test(p.message));
+      const broken = problems.find((p) => /^(could not be|is missing|can't be cut)/.test(p.message));
       const result = broken ? { error: `${broken.name} ${broken.message}` } : await splitMeshes(parts, ev.data.axis, ev.data.at, ev.data.pegs);
       self.postMessage({ id, ok: true, result }, (result.pieces || []).flat().flatMap((p) => [p.positions.buffer, p.triangles.buffer]));
     } else {

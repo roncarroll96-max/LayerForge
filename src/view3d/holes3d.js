@@ -77,7 +77,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
       if (!on) return;
       const spot = spotAt(at);
       const material = spot && materialAt([spot.x, spot.y], spot.z, spot.down);
-      const why = !spot ? '' : !material ? 'Click a flat face' : material.model ? 'Imported models can\'t be cut yet' : holeProblem(kind, hole, material.room);
+      const why = !spot ? '' : !material ? 'Click a flat face' : holeProblem(kind, hole, material.room);
       draw(why || !material ? null : spot);
       onText(why || (spot ? `X ${fmt(spot.x)} · Y ${fmt(spot.y)}${spot.middle ? ' · the middle' : ''} · Shift: whole mm` : hint()));
     });
