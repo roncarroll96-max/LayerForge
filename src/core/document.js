@@ -391,6 +391,25 @@ export function addShape(props) {
   return shape;
 }
 
+// Adds shapes that belong together (complete but for ids and the usual settings) as a group, or a
+// single one by itself, in one undo step, and selects them.
+export function addGroupOf(name, list) {
+  const taken = new Set([...appState.doc.shapes, ...Object.values(appState.doc.groups)].map((s) => s.name));
+  let title = name;
+  for (let n = 2; taken.has(title); n++) title = `${name} ${n}`;
+  const groupId = list.length > 1 ? newId('g') : null;
+  const shapes = list.map((s) => ({
+    rotation: 0, colorId: appState.currentFilament, visible: true, z: 0, restsOn: null, ...s,
+    id: newId(), groupId, name: groupId ? s.name : title,
+  }));
+  changeDoc((doc) => {
+    if (groupId) doc.groups[groupId] = { name: title, parentId: null };
+    doc.shapes.push(...shapes);
+  });
+  setSelection(shapes.map((s) => s.id));
+  return shapes;
+}
+
 // Replace `consumedIds` with `newShapes` (complete shape objects) at the stack position of
 // the lowest consumed shape, in one undo step. Shapes that sat on a consumed shape now sit on
 // the first new shape; a new shape that would sit on a consumed shape keeps its height instead.

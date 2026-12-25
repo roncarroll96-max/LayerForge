@@ -89,6 +89,9 @@ face-down printing and an exploded 3D view.
 - **Scale (R):** width, depth and thickness handles (thickness gives the shapes their own); one
   shape scales along its own sides; thickness grows up from the layer.
 - **Drop on (D):** click an object to rest the selection on it, keeping its place across the plate.
+- **Hole (H):** ready-made holes (plain, screw, sunk socket head, countersunk, nut pocket, magnet,
+  heat-set insert) with sizes from M2 to M8 and some extra room for printing. Click a flat top or
+  underside to cut one; it is a group of cutters. Not on sides, slopes or imported models yet.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
   distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
   across. Esc clears, then leaves the tool.
