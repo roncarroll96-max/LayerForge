@@ -83,3 +83,9 @@ test('an edge behind the model is not picked', async ({ app }) => {
   await click(app, [10, 0, 3]);
   await expect(label(app)).toBeHidden(); // a spot on the face, not Under's edge
 });
+
+test('a hollow box is one body, not a floor, walls and a ceiling', async ({ app }) => {
+  await start(app, 'front', { id: 'Box', width: 40, height: 40, ownThickness: 20, shell: { wall: 3, open: 'none' } });
+  await point(app, [-20, -20, 10]);
+  await expect(label(app)).toHaveText('20 mm long');
+});

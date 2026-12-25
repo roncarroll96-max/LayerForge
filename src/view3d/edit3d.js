@@ -24,6 +24,7 @@ import { printFrame, explodeOffsets } from '../cad/modelBuilder.js';
 import { setStatus, setHint } from '../ui/shell.js';
 import { centerOnPlate } from '../core/shapeCommands.js';
 import { openRepeat } from '../ui/repeatDialog.js';
+import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
 import { initHoles } from './holes3d.js';
 import { createLogger } from '../core/log.js';
@@ -44,7 +45,7 @@ export const TOOLS_3D = {
 };
 
 export function initEdit3d(viewport, sidePanel) {
-  const { scene, camera, dom, orbit, partsGroup } = viewport.internals;
+  const { scene, camera, dom, orbit, partsGroup, section } = viewport.internals;
   const raycaster = new THREE.Raycaster();
 
   // The selection outline lives inside a proxy object that the handles move, turn and stretch.
@@ -79,9 +80,8 @@ export function initEdit3d(viewport, sidePanel) {
 
   // The shape under the pointer: the hit on the model, mapped back to the design.
   function pickShape(e) {
-    const hits = rayFrom(e).intersectObjects(partsGroup.children, false);
-    if (!hits.length) return null;
-    const h = hits[0];
+    const h = section.firstHit(rayFrom(e), partsGroup.children);
+    if (!h) return null;
     frame = printFrame();
     const [x, y, z] = frame.map([h.point.x, h.point.y, h.point.z - h.object.position.z]);
     const camDist = camera.position.distanceTo(h.point);
@@ -903,7 +903,7 @@ export function initEdit3d(viewport, sidePanel) {
 
   window.addEventListener('keydown', (e) => {
     if (appState.mode !== 'view3d' || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
+    if (isTyping(e) || document.querySelector('dialog[open]')) return;
     const k = e.key.toLowerCase();
     const tool = Object.entries(TOOLS_3D).find(([, t]) => t.key.toLowerCase() === k)?.[0];
     if (tool) { e.preventDefault(); setTool(tool); return; }
@@ -926,7 +926,7 @@ export function initEdit3d(viewport, sidePanel) {
       holes.show(s.mode === 'view3d' && s.tool3d === 'hole');
     }
     // What was measured may be somewhere else now.
-    if ('docVersion' in patch || 'exploded' in patch || patch.preview?.status === 'ready') measure.clear();
+    if ('docVersion' in patch || 'exploded' in patch || 'section' in patch || patch.preview?.status === 'ready') measure.clear();
     // Out of sight there is nothing to refresh; coming back to the 3D view is a mode change.
     if ('mode' in patch) refresh();
     else if (s.mode === 'view3d' && ('selection' in patch || 'docVersion' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch)) refresh();

@@ -1,6 +1,7 @@
 // 3D view: build plate, axes, lighting and the current parts. Z is up, units are mm.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createSection } from './section.js';
 import { createLogger } from '../core/log.js';
 
 const log = createLogger('view3d');
@@ -8,9 +9,10 @@ const log = createLogger('view3d');
 const CUT_ID = '__cut';
 
 export function createViewport(container, plate) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setClearColor(0x15171c);
+  renderer.localClippingEnabled = true; // for the section view
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -35,10 +37,11 @@ export function createViewport(container, plate) {
   let xray = false;
   let lifts = new Map(); // exploded view: layerId -> mm to lift
 
+  let renderQueued = false;
   const partsGroup = new THREE.Group();
   scene.add(partsGroup);
+  const section = createSection({ scene, renderer, partsGroup, requestRender });
 
-  let renderQueued = false;
   function requestRender() {
     if (renderQueued) return;
     renderQueued = true;
@@ -46,6 +49,7 @@ export function createViewport(container, plate) {
       renderQueued = false;
       if (!container.clientWidth) return; // not showing; fit() draws it when it comes back
       if (controls.update()) requestRender(); // keep going while damping settles
+      section.prepare();
       renderer.render(scene, camera);
     });
   }
@@ -90,11 +94,12 @@ export function createViewport(container, plate) {
       mesh.userData.ghost = ghost;
       if (ghost) mesh.renderOrder = 5;
       mesh.userData.layerId = p.layerId ?? null;
+      mesh.userData.body = `${p.colorId}|${p.layerId ?? ''}`; // see edges.js: joined
       mesh.position.z = lifts.get(mesh.userData.layerId) || 0;
       partsGroup.add(mesh);
     }
     log.info(`showing ${parts.length} part(s)`);
-    requestRender();
+    section.update();
   }
 
   // X-ray: see-through parts, so hidden layers inside the model are visible.
@@ -114,7 +119,7 @@ export function createViewport(container, plate) {
   function setLift(map) {
     lifts = map;
     for (const child of partsGroup.children) child.position.z = lifts.get(child.userData.layerId) || 0;
-    requestRender();
+    section.update();
   }
 
   function setPlate(p) {
@@ -124,6 +129,13 @@ export function createViewport(container, plate) {
     scene.add(plateObj);
     currentPlate = p;
     requestRender();
+  }
+
+  // How far what prints reaches along an axis (0 x, 1 y, 2 z): [from, to], or null when empty.
+  function extent(axis) {
+    const box = new THREE.Box3();
+    for (const child of partsGroup.children) if (!child.userData.ghost) box.expandByObject(child);
+    return box.isEmpty() ? null : [box.min.getComponent(axis), box.max.getComponent(axis)];
   }
 
   // Standard views, framed on the parts (or the whole plate when empty).
@@ -146,8 +158,8 @@ export function createViewport(container, plate) {
 
   requestRender();
   // For the 3D editing handles (view3d/edit3d.js).
-  const internals = { scene, camera, dom: renderer.domElement, orbit: controls, partsGroup };
-  return { setParts, requestRender, setXray, setLift, setPlate, setView, internals };
+  const internals = { scene, camera, dom: renderer.domElement, orbit: controls, partsGroup, section };
+  return { setParts, requestRender, setXray, setLift, setPlate, setView, extent, section, internals };
 }
 
 function makeBuildPlate({ width, depth }) {

@@ -12,6 +12,24 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 export const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
+// A shape can come as several meshes that touch, like the floor and walls of a hollow box. Those of
+// one color and layer are looked at as one, so there are no edges where they meet.
+export function joined(mesh) {
+  const list = mesh.parent.children.filter((m) => m.userData.body === mesh.userData.body);
+  if (list.length === 1) return { list, positions: mesh.geometry.attributes.position.array, triangles: mesh.geometry.index.array };
+  const sum = (of) => list.reduce((n, m) => n + of(m).length, 0);
+  const pos = (m) => m.geometry.attributes.position.array, tri = (m) => m.geometry.index.array;
+  const positions = new Float32Array(sum(pos)), triangles = new Uint32Array(sum(tri));
+  let p = 0, t = 0;
+  for (const m of list) {
+    const base = p / 3;
+    positions.set(pos(m), p);
+    for (const i of tri(m)) triangles[t++] = i + base;
+    p += pos(m).length;
+  }
+  return { list, positions, triangles };
+}
+
 // positions: flat [x, y, z, …]; triangles: corner numbers. Returns
 //   { points: [[x, y, z]], segments: [[a, b]], at: Map point -> segments there, corners: [point] }
 export function findEdges(positions, triangles) {
@@ -51,18 +69,22 @@ export function findEdges(positions, triangles) {
     }
   }
 
-  const points = [], segments = [], at = new Map(), number = new Map();
+  const points = [], segments = [], number = new Map();
   const add = (i) => {
-    if (!number.has(i)) { number.set(i, points.length); at.set(points.length, []); points.push(point(i)); }
+    if (!number.has(i)) { number.set(i, points.length); points.push(point(i)); }
     return number.get(i);
   };
   for (const [key, dirs] of faces) {
     if (!isEdge(dirs)) continue;
-    const a = add(Math.floor(key / count)), b = add(key % count);
-    at.get(a).push(segments.length);
-    at.get(b).push(segments.length);
-    segments.push([a, b]);
+    segments.push([add(Math.floor(key / count)), add(key % count)]);
   }
+  return network(points, segments);
+}
+
+// Points and the segments between them ([[a, b]], numbers of points), ready for edgeAt.
+export function network(points, segments) {
+  const at = new Map(points.map((_, i) => [i, []]));
+  segments.forEach(([a, b], i) => { at.get(a).push(i); at.get(b).push(i); });
   const edges = { points, segments, at };
   edges.corners = [...at].filter(([p, list]) => list.length !== 2 || next(edges, p, list[0]) < 0).map(([p]) => p);
   return edges;

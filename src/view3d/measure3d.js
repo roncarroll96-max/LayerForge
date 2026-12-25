@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { distance, edgeAt, findEdges } from './edges.js';
+import { distance, edgeAt, findEdges, joined } from './edges.js';
 
 const CATCH = 9; // px: how near the pointer a corner or edge catches
 const fmt = (v) => String(Math.round(v * 100) / 100);
@@ -38,7 +38,7 @@ export function between(a, b) {
 const result = (from, to, title) => ({ from, to, title, distance: distance(from, to) });
 
 export function initMeasure(viewport, { rayFrom, onText }) {
-  const { scene, camera, dom, partsGroup } = viewport.internals;
+  const { scene, camera, dom, partsGroup, section } = viewport.internals;
   let first = null, second = null; // picks: { point, edge, lift, kind }
   let hover = null, queued = null;
 
@@ -116,21 +116,30 @@ export function initMeasure(viewport, { rayFrom, onText }) {
   // ---------- what is under the pointer ----------
   // Edges are found the first time a part is pointed at, and kept with it.
   function edgesOf(mesh) {
-    const g = mesh.geometry;
-    return (mesh.userData.edges ??= findEdges(g.attributes.position.array, g.index.array));
+    if (!mesh.userData.edges) {
+      const { list, positions, triangles } = joined(mesh);
+      const edges = findEdges(positions, triangles);
+      for (const m of list) m.userData.edges = edges;
+    }
+    return mesh.userData.edges;
   }
 
   function pickAt(e) {
     const parts = partsGroup.children.filter((m) => !m.userData.ghost); // cutters print nothing
-    const hit = rayFrom(e).intersectObjects(parts, false)[0];
+    const hit = section.firstHit(rayFrom(e), parts);
     const r = dom.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
     const m4 = new THREE.Matrix4(), w = r.width / 2, h = r.height / 2;
-    const found = [];
+    const found = [], looked = new Set();
     for (const mesh of parts) {
       if (!nearPointer(mesh, e)) continue;
-      const edges = edgesOf(mesh), lift = mesh.position.z;
       mesh.updateMatrixWorld();
+      // The part's own edges, and where the section view cuts through it.
+      for (const edges of [edgesOf(mesh), section.edgesOf(mesh)]) if (edges && !looked.has(edges)) { looked.add(edges); look(mesh, edges); }
+    }
+    function look(mesh, edges) {
+      const lift = mesh.position.z;
+      const there = (p) => section.shows(spot.set(...shown(p, lift)), 0.005);
       const k = m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld).elements;
       const n = edges.points.length;
       const xs = new Float32Array(n), ys = new Float32Array(n), ws = new Float32Array(n);
@@ -143,7 +152,7 @@ export function initMeasure(viewport, { rayFrom, onText }) {
       }
       for (const i of edges.corners) {
         const d = Math.hypot(xs[i] - px, ys[i] - py);
-        if (ws[i] > 0 && d < CATCH) found.push({ kind: 'corner', score: d - CATCH, point: edges.points[i], lift });
+        if (ws[i] > 0 && d < CATCH && there(edges.points[i])) found.push({ kind: 'corner', score: d - CATCH, point: edges.points[i], lift });
       }
       for (let s = 0; s < edges.segments.length; s++) {
         const [a, b] = edges.segments[s];
@@ -154,7 +163,8 @@ export function initMeasure(viewport, { rayFrom, onText }) {
         if (d >= CATCH) continue;
         const u = (t / ws[b]) / ((1 - t) / ws[a] + t / ws[b]); // along the edge itself, not the screen
         const A = edges.points[a], B = edges.points[b];
-        found.push({ kind: 'edge', score: d, point: A.map((v, i) => v + (B[i] - v) * u), lift, edges, seg: s });
+        const point = A.map((v, i) => v + (B[i] - v) * u);
+        if (there(point)) found.push({ kind: 'edge', score: d, point, lift, edges, seg: s });
       }
     }
     found.sort((a, b) => a.score - b.score);
@@ -183,8 +193,8 @@ export function initMeasure(viewport, { rayFrom, onText }) {
     const target = new THREE.Vector3(...shown(point, lift));
     const far = camera.position.distanceTo(target);
     eye.set(camera.position, target.sub(camera.position).normalize());
-    eye.far = far - Math.max(0.02, far * 5e-4);
-    return !eye.intersectObjects(parts.filter((m) => !m.material.transparent), false).length;
+    const hit = section.firstHit(eye, parts.filter((m) => !m.material.transparent));
+    return !hit || hit.distance > far - Math.max(0.02, far * 5e-4);
   }
 
   // ---------- the tool ----------

@@ -10,7 +10,7 @@ const CATCH = 9; // px: how near the middle of an object catches
 const fmt = (v) => String(Math.round(v * 100) / 100);
 
 export function initHoles(viewport, { rayFrom, frame, onText }) {
-  const { scene, camera, dom, partsGroup } = viewport.internals;
+  const { scene, camera, dom, partsGroup, section } = viewport.internals;
   let kind = 'counterbore', size = 'M3', room = 0.2;
   let hole = holeDefaults(kind, size, room);
   let blind = 5; // the depth to go back to when "all the way through" is turned off
@@ -26,11 +26,11 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
 
   // The spot under the pointer: { x, y, z, down, lift, middle } in the design, or null.
   function spotAt(e) {
-    const hit = rayFrom(e).intersectObjects(partsGroup.children.filter((m) => !m.userData.ghost), false)[0];
-    if (!hit || Math.abs(hit.face.normal.z) < 0.999) return null;
+    const hit = section.firstHit(rayFrom(e), partsGroup.children.filter((m) => !m.userData.ghost));
+    if (!hit || hit.cut || Math.abs(hit.normal.z) < 0.999) return null;
     const f = frame(), lift = hit.object.position.z;
     const [x, y, z] = f.map([hit.point.x, hit.point.y, hit.point.z - lift]);
-    const spot = { x, y, z, down: hit.face.normal.z > 0 !== f.flip, lift, middle: false };
+    const spot = { x, y, z, down: hit.normal.z > 0 !== f.flip, lift, middle: false };
     if (e.shiftKey) return { ...spot, x: Math.round(x), y: Math.round(y) };
     const at = e.altKey ? null : middleNear(spot, e, f);
     return at ? { ...spot, x: at[0], y: at[1], middle: true } : { ...spot, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };

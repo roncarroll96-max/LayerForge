@@ -508,5 +508,9 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
 export function isTyping(e) {
   const t = e.target;
+  // Ticking a box or dragging a slider leaves it focused: shortcuts still work then.
+  if (t?.tagName === 'INPUT' && /^(checkbox|range|radio|button)$/.test(t.type)) {
+    return t.type === 'range' && /^(Arrow|Page|Home|End)/.test(e.key) || t.type !== 'range' && e.key === ' ';
+  }
   return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 }

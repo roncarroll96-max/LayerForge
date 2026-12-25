@@ -95,6 +95,8 @@ face-down printing and an exploded 3D view.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
   distance. Corners and edges catch; two circles measure center to center, two parallel edges straight
   across. Esc clears, then leaves the tool.
+- **Section:** cuts the model open on screen, front to back, side to side or top to bottom, with a
+  slider. Cut faces are filled in and Measure works on them. The export isn't changed.
 - **Repeat…** (3D panel, 2D Properties and right-click menu): evenly spaced copies in a row, a grid or a
   circle, with a preview. One undo step.
 - While a handle is dragged only an orange outline moves; the model rebuilds when you let go. Each

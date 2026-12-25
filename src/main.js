@@ -6,6 +6,7 @@ import { initShell, setStatus, setHint, setEngineStatus, setCursorPos } from './
 import { createCanvas2D } from './view2d/canvas2d.js';
 import { TOOL_INFO } from './view2d/tools2d.js';
 import { createViewport } from './view3d/viewport.js';
+import { initSectionBar } from './ui/sectionBar.js';
 import { initEdit3d } from './view3d/edit3d.js';
 import { initToolStrip } from './ui/toolStrip.js';
 import { initBooleanTools, initBooleanBar } from './ui/booleanTools.js';
@@ -45,6 +46,7 @@ makeMovable(document.querySelector('.boolean-bar'), 'layerforge.booleanBarPos');
 makeMovable(initNodeBar(document.getElementById('toolStrip').parentElement), 'layerforge.nodeBarPos', { vertical: true });
 // The 3D view's toolbars: view controls, editing tools and Add shapes.
 makeMovable(document.getElementById('viewBar'), 'layerforge.viewBar3dPos');
+makeMovable(document.getElementById('sectionBar'), 'layerforge.sectionBarPos');
 makeMovable(document.querySelector('.tool3d-bar'), 'layerforge.toolBar3dPos');
 makeMovable(document.querySelector('.add3d-bar'), 'layerforge.addBar3dPos');
 initPropertiesPanel(document.getElementById('propsPanel'), document.getElementById('propsTitle'));
@@ -68,6 +70,7 @@ initKeyboard({ fileCommands, view2d });
 restoreInstalledFonts(); // no prompt: only if permission was given before
 
 const viewport = createViewport(document.getElementById('viewport3d'), appState.plate);
+initSectionBar(viewport, document.getElementById('sectionBar'));
 initEdit3d(viewport, document.getElementById('sel3d'));
 for (const b of document.querySelectorAll('[data-view3d]')) b.addEventListener('click', () => viewport.setView(b.dataset.view3d));
 document.getElementById('xrayToggle').addEventListener('change', (e) => viewport.setXray(e.target.checked));

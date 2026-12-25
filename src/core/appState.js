@@ -43,6 +43,7 @@ export const appState = {
   alignTo: 'selection', // align target for 2+ items: selection | key | plate
   soloLayerId: null,      // show only this layer (a way of looking; not saved, not used by export)
   dimOtherLayers: false,  // 2D view: fade shapes that aren't on the active layer
+  section: { on: false, axis: 'y', at: 0, side: 1 }, // 3D view: cut open at `at` mm; side 1 hides what is before it
   exploded: { on: false, gap: 10 }, // 3D view: layers pulled apart by `gap` mm (preview only)
   booleanOp: 'assistant', // what the stacked Boolean button does on a plain click
   // Subtract and Intersection add the result as a new shape and keep both originals (remembered
