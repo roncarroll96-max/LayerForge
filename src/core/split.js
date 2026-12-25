@@ -3,7 +3,8 @@
 // apart from each other, with pegs and matching holes to line them up again.
 import { appState } from './appState.js';
 import { changeDoc, groupChain, newId, pruneGroups, setSelection, withGroups } from './document.js';
-import { isCutter, solidBBox, solidSpan } from './geometry.js';
+import { isCutter } from './geometry.js';
+import { boxOf, connected, solidBoxes } from './touching.js';
 import { isLocked, isShown } from './layers.js';
 import { cuttersOf } from './transform3d.js';
 import { modelShapes, printFrame } from '../cad/modelBuilder.js';
@@ -15,8 +16,6 @@ const PEG_GAP = 4; // mm between loose pegs
 const AXIS = { x: 0, y: 1, z: 2 };
 const round = (v) => Math.round(v * 1000) / 1000;
 
-const boxOf = (s) => { const b = solidBBox([s]), [z0, z1] = solidSpan(s); return b && [b.minX, b.maxX, b.minY, b.maxY, z0, z1]; };
-const touch = (a, b) => [0, 2, 4].every((k) => a[k] <= b[k + 1] + 0.01 && b[k] <= a[k + 1] + 0.01);
 
 // What a cut would split: what is selected (whole groups), or everything shown when nothing is;
 // of that, whatever the cut goes through and everything touching it. cut: { axis, at } as shown.
@@ -24,11 +23,8 @@ export function splitTargets({ axis, at }) {
   const { map } = printFrame();
   const k = AXIS[axis], pos = map([at, at, at])[k];
   const picked = appState.selection.length ? new Set(withGroups(appState.selection)) : null;
-  const all = appState.doc.shapes.filter((s) => isShown(s) && !isLocked(s) && !isCutter(s) && (!picked || picked.has(s.id)))
-    .map((s) => ({ s, box: boxOf(s) })).filter((o) => o.box);
-  const found = new Set(all.filter(({ box }) => box[k * 2] < pos - 0.01 && box[k * 2 + 1] > pos + 0.01));
-  for (const o of found) for (const other of all) if (!found.has(other) && touch(o.box, other.box)) found.add(other);
-  return all.filter((o) => found.has(o)).map((o) => o.s);
+  const all = solidBoxes((s) => !isLocked(s) && (!picked || picked.has(s.id)));
+  return connected(all, ({ box }) => box[k * 2] < pos - 0.01 && box[k * 2 + 1] > pos + 0.01).map((o) => o.s);
 }
 
 export function splitName(shapes) {

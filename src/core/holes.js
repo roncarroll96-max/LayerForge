@@ -68,17 +68,18 @@ export function holeProblem(kind, h, room = Infinity) {
   return '';
 }
 
-// The cutters for a hole of `deep` mm from height z, down (or up, from an underside).
-export function holeParts(kind, h, { x, y, z, down, deep }) {
+// The cutters for a hole of `deep` mm from height z, down (or up, from an underside). over: going down,
+// how far they stick out above z (a countersink keeps widening).
+export function holeParts(kind, h, { x, y, z, down, deep, over = 0 }) {
   const part = (type, width, height, t, more = {}) => ({
-    type, x: round(x), y: round(y), width: round(width), height: round(height), z: down ? z - t : z, thickness: t, cut: true, params: {}, ...more,
+    type, x: round(x), y: round(y), width: round(width), height: round(height), z: down ? z - t : z, thickness: t + over, cut: true, params: {}, ...more,
   });
   const parts = [part('ellipse', h.diameter, h.diameter, deep, { name: 'Hole' })];
   const t = headDepth(kind, h);
   if (kind === 'counterbore') parts.push(part('ellipse', h.head, h.head, t, { name: 'Head' }));
   if (kind === 'countersink') {
     // A cone: its size is the one at the bottom, and it widens or narrows from there.
-    const [low, high] = down ? [h.diameter, h.head] : [h.head, h.diameter];
+    const [low, high] = down ? [h.diameter, h.head + over * 2] : [h.head, h.diameter];
     parts.push(part('ellipse', low, low, t, { name: 'Countersink', form: { kind: 'taper', top: high / low } }));
   }
   if (kind === 'nut') parts.push(part('polygon', ...hexagon(h.head), t, { name: 'Nut', params: { sides: 6 } }));

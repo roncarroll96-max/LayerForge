@@ -45,7 +45,7 @@ export const TOOLS_3D = {
   pull: { key: 'P', label: 'Push/Pull', hint: 'Drag a face in or out, or click it to type its size · Shift: whole mm · Esc leaves' },
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
   lay: { key: 'F', label: 'Lay on face', hint: 'Click the face that should lie on the build plate · Esc leaves' },
-  hole: { key: 'H', label: 'Hole', hint: 'Choose a hole in the side panel, then click a flat face · Shift: whole mm · Esc leaves' },
+  hole: { key: 'H', label: 'Hole', hint: 'Choose a hole in the side panel, then click a face · Shift: whole mm · Esc leaves' },
   measure: { key: 'M', label: 'Measure', hint: 'Point at an edge for its length · click two points for the distance · Esc leaves' },
 };
 

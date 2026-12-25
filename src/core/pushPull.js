@@ -5,7 +5,7 @@
 import { appState } from './appState.js';
 import { changeDoc } from './document.js';
 import {
-  fullTurn, tiltOf, formOf, formScale, isCutter, isClosed, revolveOf, sweepOf, lineReach, localOutline, localPieces, hasPieces,
+  fullTurn, matMulVec, tiltOf, formOf, formScale, isCutter, isClosed, revolveOf, sweepOf, lineReach, localOutline, localPieces, hasPieces,
   pointInPolygon, distanceToPolyline, pathPatchFromLocalNodes, regionFromWorldPieces, solidHit, solidSpan,
 } from './geometry.js';
 import { localContours } from './pathNodes.js';
@@ -15,7 +15,6 @@ import { middleOf } from './transform3d.js';
 const MIN = 0.2; // mm: nothing gets thinner than this
 const round = (v) => Math.round(v * 1000) / 1000;
 const turnBack = (R, v) => [0, 1, 2].map((c) => R[0][c] * v[0] + R[1][c] * v[1] + R[2][c] * v[2]);
-const turn = (R, v) => R.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
 
 // The face at a point of the finished model, normal pointing out of the material (both in design
 // coordinates): { id, name, cutter, kind, label, size, per } or { why } or null when nothing is there.
@@ -112,6 +111,20 @@ export function sameFace(face) {
   return describe({ ...keep, ...from }, s);
 }
 
+// The middle of a flat side, halfway up (design coordinates), or null for other faces.
+export function sideMiddle(face) {
+  const s = face.start;
+  let at = null;
+  if (face.kind === 'width' || face.kind === 'depth') at = face.kind === 'width' ? [(face.sign * s.width) / 2, 0] : [0, (face.sign * s.height) / 2];
+  if (face.kind === 'edge') {
+    const nodes = contoursOf(s)[face.contour], a = nodes[face.index].p, b = nodes[(face.index + 1) % nodes.length].p;
+    at = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  }
+  if (!at) return null;
+  const mid = middleOf(s);
+  return matMulVec(fullTurn(s), [...at, 0]).map((v, i) => v + mid[i]);
+}
+
 // Moves the face `by` mm out of the material (less than 0: into it), from where it was when the
 // face was found, so a drag can call this over and over. Returns how far it really went.
 export function pushPull(face, by) {
@@ -149,7 +162,7 @@ export function pushPull(face, by) {
     shift[0] = moved.shift[0]; shift[1] = moved.shift[1];
   }
 
-  const R = fullTurn(s0), mid = middleOf(s0), by3 = turn(R, shift), to = mid.map((v, i) => v + by3[i]);
+  const R = fullTurn(s0), mid = middleOf(s0), by3 = matMulVec(R, shift), to = mid.map((v, i) => v + by3[i]);
   changeDoc((doc) => {
     const s = doc.shapes.find((o) => o.id === face.id);
     if (!s) return;

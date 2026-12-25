@@ -87,7 +87,7 @@ test('holes only go into real faces, and the export is whole', async ({ app }) =
   await bar(app).getByLabel('Which way to cut').selectOption('z');
   await app.keyboard.press('h');
   await click(app, [8, 8, 5]);
-  await expect(app.locator('body')).toContainText('Click a flat top or underside');
+  await expect(app.locator('body')).toContainText('Click a face of the model');
   expect((await state(app)).shapes).toHaveLength(1);
   expect((await inPage(app, 'build', 'export')).colors.white.volume).toBeCloseTo(16000);
 });

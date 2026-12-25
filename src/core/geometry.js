@@ -185,6 +185,8 @@ export const rotX = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD);
 export const rotY = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, 0, n], [0, 1, 0], [-n, 0, c]]; };
 export const rotZ = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, -n, 0], [n, c, 0], [0, 0, 1]]; };
 
+export const matMulVec = (m, v) => m.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+
 // The shape's whole turn (spin and tilt) as one rotation.
 export const fullTurn = (s) => matMul(rotZ(s.rotation || 0), matMul(rotY(tiltOf(s)?.y || 0), rotX(tiltOf(s)?.x || 0)));
 
