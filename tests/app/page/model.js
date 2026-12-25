@@ -1,0 +1,139 @@
+// Runs inside the page (the dev server hands it over): builds models with the app's own code and
+// boils them down to numbers a test can check.
+import { blankDocument, setState } from '/src/core/appState.js';
+import { makeLayer, setFaceDown } from '/src/core/layers.js';
+import { replaceDocument, updateShapes } from '/src/core/document.js';
+import { modelShapes } from '/src/cad/modelBuilder.js';
+import { cad } from '/src/cad/cadClient.js';
+import { meshShapeFromTriangles } from '/src/io/meshShapes.js';
+import { TEMPLATES } from '/src/io/templates.js';
+
+const shape = ({ layer: _layer, model, ...s }) => ({
+  name: s.id, type: 'rect', x: 0, y: 0, width: 20, height: 20, rotation: 0, colorId: 'white', visible: true, z: 0,
+  thickness: 2, ownThickness: null, lift: 0, restsOn: null, groupId: null, params: {}, ...(model ? MODELS[model]() : {}), ...s,
+});
+
+// ---------- models to import ----------
+const box = (x, y, z, w, d, h) => ({
+  v: [0, 1].flatMap((k) => [0, 1].flatMap((j) => [0, 1].flatMap((i) => [x + (i - 0.5) * w, y + (j - 0.5) * d, z + k * h]))),
+  t: [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5],
+});
+function imported(...parts) {
+  const v = [], t = [];
+  for (const p of parts) { const from = v.length / 3; v.push(...p.v); t.push(...p.t.map((i) => i + from)); }
+  const s = meshShapeFromTriangles(v, t, { name: 'model', colorId: 'gray' });
+  return { type: 'mesh', width: s.width, height: s.height, ownThickness: s.thickness, params: s.params };
+}
+const MODELS = {
+  tee: () => imported(box(0, 0, 0, 6, 6, 20), box(0, 0, 18, 40, 6, 4)), // a post with a crossbar, 22 mm high
+  damaged: () => { const b = box(0, 0, 0, 20, 20, 20); return imported({ v: b.v, t: b.t.filter((_, i) => i % 9 > 2) }); }, // triangles missing
+};
+
+// ---------- opening and building ----------
+// Shapes name their layer by number (from 0); layers: thickness of each, bottom first.
+export function open(shapes, layers = [2, 1, 1, 1]) {
+  const doc = blankDocument();
+  doc.layers = layers.map((t, i) => makeLayer(`Layer ${i + 1}`, t));
+  doc.shapes = shapes.map((s) => ({ ...shape(s), layerId: doc.layers[s.layer || 0].id }));
+  replaceDocument(doc);
+}
+
+export const templates = () => TEMPLATES.map((t) => t.id);
+export async function openTemplate(id) {
+  const made = await TEMPLATES.find((t) => t.id === id).build();
+  replaceDocument(made.doc || made);
+}
+
+export const change = (id, patch) => updateShapes([id], (s) => { Object.assign(s, patch); });
+export const faceDown = (on) => setFaceDown(on);
+export const show3d = () => setState({ mode: 'view3d' });
+
+// How long a build takes, in ms.
+export async function time(quality = 'preview') {
+  const shapes = modelShapes();
+  const t0 = performance.now();
+  await cad.buildModel(shapes, quality);
+  return performance.now() - t0;
+}
+
+// Builds and sums up: per color its volume (mm³), box and open edges (0 for a watertight mesh).
+export async function build(quality = 'preview') {
+  const r = await cad.buildModel(modelShapes({ forExport: quality === 'export' }), quality);
+  return {
+    problems: r.problems.filter((p) => !p.floating).map((p) => `${p.name} ${p.message}`),
+    floating: r.problems.filter((p) => p.floating).map((p) => (p.message.startsWith('has') ? `part of ${p.name}` : p.name)),
+    colors: Object.fromEntries([...Map.groupBy(r.parts, (p) => p.colorId)].map(([id, parts]) => [id, measure(parts)])),
+  };
+}
+
+function measure(parts) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  let volume = 0, openEdges = 0;
+  for (const { positions, vertices, triangles } of parts) {
+    const pos = positions || vertices;
+    const ids = new Map(), edges = new Map();
+    const at = (i) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
+    const corner = (p) => { const k = p.map((v) => Math.round(v * 1e3)).join(); if (!ids.has(k)) ids.set(k, ids.size); return ids.get(k); };
+    for (let t = 0; t < triangles.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => at(triangles[t + k]));
+      volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+      for (const p of [a, b, c]) p.forEach((v, d) => { lo[d] = Math.min(lo[d], v); hi[d] = Math.max(hi[d], v); });
+      const n = [a, b, c].map(corner);
+      for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+        if (n[i] === n[j]) continue;
+        const [p, q] = n[i] < n[j] ? [n[i], n[j]] : [n[j], n[i]];
+        edges.set(`${p},${q}`, (edges.get(`${p},${q}`) || 0) + (n[i] < n[j] ? 1 : -1));
+      }
+    }
+    for (const v of edges.values()) if (v) openEdges++;
+  }
+  const round = (v) => Math.round(v * 1e3) / 1e3;
+  return { volume: round(volume), box: [...lo, ...hi].map(round), openEdges };
+}
+
+// ---------- floating parts, worked out another way ----------
+// Fills the exported meshes with 0.5 mm cubes and floods them from the lowest ones up. Returns the
+// volume the flood doesn't reach (mm³). Good for designs within 45 mm of the middle and 45 mm high.
+export async function floodFill() {
+  const { parts } = await cad.buildModel(modelShapes({ forExport: true }), 'export');
+  const h = 0.5, N = 180, Z = 90, from = -45 + 0.137; // off the grid the shapes sit on
+  const cells = new Uint8Array(N * N * Z);
+  for (const { positions: pos, triangles } of parts) {
+    const columns = new Map(); // column -> [height, up or down] of every surface it crosses
+    for (let t = 0; t < triangles.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => { const i = triangles[t + k] * 3; return [pos[i], pos[i + 1], pos[i + 2]]; });
+      const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      if (Math.abs(det) < 1e-9) continue;
+      const first = (d) => Math.max(0, Math.ceil((Math.min(a[d], b[d], c[d]) - from) / h));
+      const last = (d) => Math.min(N - 1, Math.floor((Math.max(a[d], b[d], c[d]) - from) / h));
+      for (let i = first(0); i <= last(0); i++) for (let j = first(1); j <= last(1); j++) {
+        const x = from + i * h - a[0], y = from + j * h - a[1];
+        const u = (x * (c[1] - a[1]) - (c[0] - a[0]) * y) / det, v = ((b[0] - a[0]) * y - x * (b[1] - a[1])) / det;
+        if (u < 0 || v < 0 || u + v > 1) continue;
+        const k = i * N + j;
+        if (!columns.has(k)) columns.set(k, []);
+        columns.get(k).push([a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]), Math.sign(det)]);
+      }
+    }
+    for (const [k, list] of columns) {
+      list.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+      let inside = 0;
+      for (let m = 0; m + 1 < list.length; m++) {
+        inside -= list[m][1];
+        if (inside <= 0) continue;
+        for (let z = Math.max(0, Math.ceil((list[m][0] - h / 2) / h)); z * h + h / 2 < list[m + 1][0] && z < Z; z++) cells[k * Z + z] = 1;
+      }
+    }
+  }
+  let lowest = Z;
+  cells.forEach((v, i) => { if (v) lowest = Math.min(lowest, i % Z); });
+  const queue = [];
+  cells.forEach((v, i) => { if (v && i % Z === lowest) { cells[i] = 2; queue.push(i); } });
+  while (queue.length) {
+    const i = queue.pop(), z = i % Z, col = (i - z) / Z;
+    for (const [next, exists] of [
+      [i - 1, z > 0], [i + 1, z < Z - 1], [i - Z, col % N > 0], [i + Z, col % N < N - 1], [i - N * Z, col >= N], [i + N * Z, col < N * (N - 1)],
+    ]) if (exists && cells[next] === 1) { cells[next] = 2; queue.push(next); }
+  }
+  return cells.reduce((n, v) => n + (v === 1), 0) * h ** 3;
+}
