@@ -1,12 +1,14 @@
 // The section view's switch and its bar: which way to cut, and where.
 import { appState, setState, subscribe } from '../core/appState.js';
+import { openSplit } from './splitDialog.js';
+import { setStatus } from './shell.js';
 
 const AXES = { y: 1, x: 0, z: 2 };
 
 export function initSectionBar(viewport, bar) {
   const toggle = document.getElementById('sectionToggle');
   const axis = bar.querySelector('select'), slider = bar.querySelector('input[type="range"]');
-  const number = bar.querySelector('input[type="number"]'), flip = bar.querySelector('button');
+  const number = bar.querySelector('input[type="number"]'), flip = bar.querySelector('#sectionFlip');
   const set = (patch) => setState({ section: { ...appState.section, ...patch } });
   let range = null; // [from, to] of the model along the axis, or null when there is none
 
@@ -21,6 +23,20 @@ export function initSectionBar(viewport, bar) {
   number.addEventListener('change', () => { if (number.value !== '') set({ at: Number(number.value) }); refresh(); });
   number.addEventListener('keydown', (e) => e.stopPropagation());
   flip.addEventListener('click', () => set({ side: -appState.section.side }));
+
+  // Split cuts where the section view does: the first press shows the cut, to be put in place.
+  const split = () => {
+    if (!appState.section.on) {
+      start(appState.section.axis);
+      setStatus('Drag the slider to where it should be cut, then press Split here…');
+      return;
+    }
+    if (!range) { setStatus('There is nothing to split yet', true); return; }
+    if (appState.exploded?.on && appState.section.axis === 'z') { setStatus('Turn Exploded off first: it moves the layers away from their real heights', true); return; }
+    openSplit({ axis: appState.section.axis, at: Number(number.value) });
+  };
+  document.getElementById('splitBtn').addEventListener('click', split);
+  bar.querySelector('#splitHere').addEventListener('click', split);
 
   function refresh() {
     const { on, axis: name, at, side } = appState.section;

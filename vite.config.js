@@ -5,8 +5,8 @@ export default defineConfig({
   base: './',
   worker: { format: 'es' },
   optimizeDeps: {
-    // The CAD engine ships its own WebAssembly loader; don't pre-bundle it.
-    exclude: ['replicad-opencascadejs'],
+    // These ship their own WebAssembly loaders; don't pre-bundle them.
+    exclude: ['replicad-opencascadejs', 'manifold-3d'],
   },
   server: { port: 5180, strictPort: true },
 });

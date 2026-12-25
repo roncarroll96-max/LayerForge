@@ -181,3 +181,18 @@ export const centers = async () => {
   const { appState } = await import('/src/core/appState.js');
   return appState.doc.shapes.map((s) => { const td = tiltData(s); return { at: td ? [td.center[0], td.center[1], td.center[2] + td.dz] : [s.x, s.y, s.z + s.thickness / 2], turn: fullTurn(s) }; });
 };
+
+// Split, with what came out of it measured piece by piece.
+export async function split(cut, pegs = {}, options = {}, selected = []) {
+  const { setSelection } = await import('/src/core/document.js');
+  const { appState } = await import('/src/core/appState.js');
+  const { splitAt } = await import('/src/core/split.js');
+  setSelection(selected);
+  const before = new Set(appState.doc.shapes.map((s) => s.id));
+  const r = await splitAt(cut, { kind: 'loose', count: 2, width: null, depth: null, room: 0.2, ...pegs }, options);
+  const all = modelShapes({ forExport: true }), made = all.filter((s) => !before.has(s.id));
+  const pieces = {};
+  for (const s of made) pieces[s.name] = { color: s.colorId, ...measure((await cad.buildModel([s], 'export')).parts) };
+  return { ...r, pieces, shown: all.map((s) => s.name), hidden: appState.doc.shapes.filter((s) => !s.visible).map((s) => s.name) };
+}
+export const undo = async () => (await import('/src/core/document.js')).undo();

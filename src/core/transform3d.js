@@ -115,7 +115,9 @@ function turnedModel(s, m) {
     out[i + 1] = m[1][0] * x + m[1][1] * y + m[1][2] * z0;
     out[i + 2] = m[2][0] * x + m[2][1] * y + m[2][2] * z0;
   }
-  return meshShapeFromTriangles(out, mesh.triangles, { name: s.name, colorId: s.colorId });
+  const made = meshShapeFromTriangles(out, mesh.triangles, { name: s.name, colorId: s.colorId });
+  if (made && s.params.fitId) made.params.fitId = s.params.fitId;
+  return made;
 }
 
 // Tilt imported models: `m` is a 3×3 rotation (rows) about `pivot` ([x, y, z], design coordinates;

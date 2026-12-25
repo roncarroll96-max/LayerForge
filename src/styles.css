@@ -360,6 +360,11 @@ input:disabled { opacity: 0.55; }
 .repeat-preview { width: 100%; height: 240px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .repeat-plate { fill: var(--panel-2); stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
 
+.split-dialog { width: min(420px, calc(100vw - 40px)); }
+.dialog.split-dialog label.check { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.dialog.split-dialog label.check input { width: auto; margin: 0; }
+.dialog.split-dialog .repeat-fields label.field { grid-template-columns: 120px 1fr 22px; }
+
 /* ---------- Template picker ---------- */
 .template-dialog { width: min(680px, calc(100vw - 40px)); }
 .template-dialog .hint { margin: -4px 0 12px; }

@@ -29,6 +29,7 @@ const DESIGNS = {
   'tilted, in the air': [[plate, { id: 't', layer: 1, lift: 2, tilt: { x: 30, y: 10 } }], ['t']],
   'an imported model on a post': [[{ id: 'tee', model: 'tee', lift: 10 }, { id: 'post', width: 6, height: 6, ownThickness: 10 }], []],
   'under an imported model\'s arm': [[{ id: 'tee', model: 'tee' }, { id: 'b', x: 14, width: 6, height: 6, lift: 6 }], ['b']],
+  'on a step of an imported model': [[{ id: 'hook', model: 'hook' }, { id: 'b', x: -6, y: -6, width: 4, height: 4, lift: 6 }], []],
   'on a damaged model': [[{ id: 'm', model: 'damaged' }, { id: 'b', lift: 20 }], []],
 };
 for (const [name, [shapes, floating]] of Object.entries(DESIGNS)) {

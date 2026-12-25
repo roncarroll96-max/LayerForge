@@ -12,6 +12,7 @@ import {
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
+import { splitMeshes } from './split.js';
 import { findFloating, meshSlabs } from './floating.js';
 import { ShapeUtils, Vector2 } from 'three';
 
@@ -1128,7 +1129,7 @@ function buildModel(shapes, quality) {
   // Imported meshes are added as they are; they aren't trimmed against other colors yet.
   for (const mi of meshItems) {
     if (cutters3d.some((c) => reach3d(c, mi.box, mi.z0, mi.z1))) problems.push({ id: mi.s.id, name: mi.s.name, message: 'is reached by a tilted cutter: imported models aren\'t cut yet' });
-    const other = [...items, ...meshItems].find((o) => o !== mi && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
+    const other = [...items, ...meshItems].find((o) => o !== mi && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     if (other) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: models aren't trimmed yet, so the slicer decides the color where they overlap` });
     outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: { positions: mi.positions, triangles: mi.triangles } });
   }
@@ -1179,6 +1180,13 @@ self.onmessage = async (ev) => {
       endBuild();
       const transfer = result.parts.flatMap((p) => Object.values(p).filter((v) => v?.buffer).map((v) => v.buffer));
       self.postMessage({ id, ok: true, result }, transfer);
+    } else if (type === 'split') {
+      await loadEngine();
+      for (const [mid, m] of Object.entries(ev.data.meshes || {})) meshStore.set(mid, m);
+      const { parts, problems } = buildModel(ev.data.shapes, 'export');
+      const broken = problems.find((p) => /^(could not be|is missing)/.test(p.message));
+      const result = broken ? { error: `${broken.name} ${broken.message}` } : await splitMeshes(parts, ev.data.axis, ev.data.at, ev.data.pegs);
+      self.postMessage({ id, ok: true, result }, (result.pieces || []).flat().flatMap((p) => [p.positions.buffer, p.triangles.buffer]));
     } else {
       throw new Error(`Unknown request: ${type}`);
     }

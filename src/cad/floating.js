@@ -155,33 +155,60 @@ function cutSlabs(solid, cutters, { memo, listId }) {
   return touched ? out : null;
 }
 
-// slabs() for a closed triangle mesh: its cross-section at the middle of each of `count` steps.
+// slabs() for a closed triangle mesh: its cross-section at the middle of each step, about `count` of
+// them. A step ends wherever the mesh has a flat face, so what rests on one touches it.
 // They are worked out when first asked for, and kept in `made` (step -> pieces).
 export function meshSlabs({ positions, triangles }, z0, z1, count, made = new Map()) {
-  const h = (z1 - z0) / count;
+  if (!made.has('ends')) made.set('ends', stepEnds(positions, triangles, z0, z1, count));
+  const ends = made.get('ends'), steps = ends.length - 1;
+  const at = (z) => { let lo = 0, hi = steps - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ends[m] <= z) lo = m; else hi = m - 1; } return lo; };
   return (lo, hi) => {
-    const first = Math.max(0, Math.floor((lo - z0) / h)), last = Math.min(count - 1, Math.floor((hi - z0) / h));
+    const first = at(lo), last = at(hi);
     let missing = false;
     for (let k = first; k <= last; k++) if (!made.has(k)) missing = true;
     if (missing) {
-      const cuts = sectionSegments(positions, triangles, z0 + h / 2, h, first, last);
-      cuts.forEach((segments, i) => { if (!made.has(first + i)) made.set(first + i, piecesFromRings(joinSegments(segments))); });
+      const mids = [];
+      for (let k = first; k <= last; k++) mids.push((ends[k] + ends[k + 1]) / 2);
+      sectionSegments(positions, triangles, mids).forEach((segments, i) => { if (!made.has(first + i)) made.set(first + i, piecesFromRings(joinSegments(segments))); });
     }
     const out = [];
-    for (let k = first; k <= last; k++) out.push({ z0: z0 + k * h, z1: z0 + (k + 1) * h, pieces: made.get(k) });
+    for (let k = first; k <= last; k++) out.push({ z0: ends[k], z1: ends[k + 1], pieces: made.get(k) });
     return out;
   };
 }
 
-// Where the triangles cross each height mid + k·h: per height, segments with the inside on their left.
-function sectionSegments(pos, tris, mid, h, first, last) {
-  const out = Array.from({ length: last - first + 1 }, () => []);
+// Heights from z0 to z1 with every flat face among them (the largest ones, if there are very many)
+// and no step higher than 1/count of the whole.
+function stepEnds(pos, tris, z0, z1, count) {
+  const flat = new Map(); // height (0.01 mm) -> [height, area]
+  for (let t = 0; t < tris.length; t += 3) {
+    const [a, b, c] = [tris[t] * 3, tris[t + 1] * 3, tris[t + 2] * 3], z = pos[a + 2];
+    if (Math.abs(pos[b + 2] - z) > 1e-4 || Math.abs(pos[c + 2] - z) > 1e-4) continue;
+    const area = Math.abs((pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[b + 1] - pos[a + 1]) * (pos[c] - pos[a]));
+    const key = Math.round(z * 100), f = flat.get(key);
+    if (f) f[1] += area; else flat.set(key, [z, area]);
+  }
+  const levels = [...flat.values()].filter(([z]) => z > z0 + 0.01 && z < z1 - 0.01).sort((a, b) => b[1] - a[1]).slice(0, count * 2).map(([z]) => z).sort((a, b) => a - b);
+  const ends = [z0], h = (z1 - z0) / count;
+  for (const z of [...levels, z1]) {
+    const from = ends.at(-1), n = Math.max(1, Math.ceil((z - from) / h - 1e-6));
+    for (let i = 1; i < n; i++) ends.push(from + ((z - from) * i) / n);
+    ends.push(z);
+  }
+  return ends;
+}
+
+// Where the triangles cross each of these heights (rising): per height, segments with the inside on
+// their left.
+function sectionSegments(pos, tris, heights) {
+  const out = heights.map(() => []);
+  const firstFrom = (z) => { let lo = 0, hi = heights.length; while (lo < hi) { const m = (lo + hi) >> 1; if (heights[m] < z) lo = m + 1; else hi = m; } return lo; };
   for (let t = 0; t < tris.length; t += 3) {
     const v = [tris[t] * 3, tris[t + 1] * 3, tris[t + 2] * 3];
     const za = pos[v[0] + 2], zb = pos[v[1] + 2], zc = pos[v[2] + 2];
-    const k0 = Math.max(first, Math.ceil((Math.min(za, zb, zc) - mid) / h)), k1 = Math.min(last, Math.floor((Math.max(za, zb, zc) - mid) / h));
-    for (let k = k0; k <= k1; k++) {
-      const z = mid + k * h;
+    const top = Math.max(za, zb, zc);
+    for (let k = firstFrom(Math.min(za, zb, zc)); k < heights.length && heights[k] <= top; k++) {
+      const z = heights[k];
       let up = null, down = null;
       for (let e = 0; e < 3; e++) {
         const a = v[e], b = v[(e + 1) % 3];
@@ -193,7 +220,7 @@ function sectionSegments(pos, tris, mid, h, first, last) {
         const at = [pos[p] + (pos[q] - pos[p]) * f, pos[p + 1] + (pos[q + 1] - pos[p + 1]) * f];
         if (over) up = at; else down = at;
       }
-      if (up && down) out[k - first].push([down, up]);
+      if (up && down) out[k].push([down, up]);
     }
   }
   return out;

@@ -32,18 +32,23 @@ function request(type, payload = {}) {
   });
 }
 
+// The meshes these shapes use that the worker doesn't have yet.
+function newMeshes(shapes) {
+  const meshes = {};
+  for (const s of shapes) {
+    const id = s.type === 'mesh' ? s.params.meshId : null;
+    if (!id || sentMeshes.has(id) || meshes[id]) continue;
+    const m = getMesh(id);
+    if (m) { meshes[id] = { positions: m.positions, triangles: m.triangles }; sentMeshes.add(id); }
+  }
+  return meshes;
+}
+
 export const cad = {
   init: () => request('init'),
   // shapes: plain shape objects with resolved base height `z`; quality: 'preview' | 'export'
   // Mesh data travels once per mesh; later builds only name it.
-  buildModel: (shapes, quality = 'preview') => {
-    const meshes = {};
-    for (const s of shapes) {
-      const id = s.type === 'mesh' ? s.params.meshId : null;
-      if (!id || sentMeshes.has(id) || meshes[id]) continue;
-      const m = getMesh(id);
-      if (m) { meshes[id] = { positions: m.positions, triangles: m.triangles }; sentMeshes.add(id); }
-    }
-    return request('buildModel', { shapes, quality, meshes });
-  },
+  buildModel: (shapes, quality = 'preview') => request('buildModel', { shapes, quality, meshes: newMeshes(shapes) }),
+  // Builds these shapes and cuts them in two (see split.js).
+  split: (shapes, axis, at, pegs) => request('split', { shapes, axis, at, pegs, meshes: newMeshes(shapes) }),
 };

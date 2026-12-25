@@ -103,6 +103,9 @@ face-down printing and an exploded 3D view.
   or as a copy there. Everything but text (convert it first).
 - **Section:** cuts the model open on screen, front to back, side to side or top to bottom, with a
   slider. Cut faces are filled in and Measure works on them. The export isn't changed.
+- **Split:** cuts the selection (or everything the cut goes through) in two where the section view cuts.
+  The parts become models, set down apart, joined by loose pegs, fixed pegs or none; the original is
+  kept hidden. The holes keep 1 mm of material around them, or it says what fits.
 - **Repeat…** (3D panel, 2D Properties and right-click menu): evenly spaced copies in a row, a grid or a
   circle, with a preview. One undo step.
 - While a handle is dragged only an orange outline moves; the model rebuilds when you let go. Each
