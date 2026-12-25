@@ -4,7 +4,7 @@ import { appState, setState, subscribe } from '../core/appState.js';
 import { resolveHeights } from '../core/document.js';
 import { isShown, isExported, layerShown } from '../core/layers.js';
 import { shapePieces, outlinePieces } from '../core/shapeOps.js';
-import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, threadOf, tiltData, solidSpan } from '../core/geometry.js';
+import { regionFromWorldPieces, isClosed, revolveData, sweepData, formOf, threadOf, faceTextOf, tiltData, solidSpan } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { cad } from './cadClient.js';
 import { createMemo, createIds } from './buildCache.js';
@@ -91,6 +91,7 @@ function faceDown(s, total) {
     const sd = s.sweepData;
     s = { ...s, sweepData: { ...sd, flip: true, rings: sd.rings.map((r) => r.map(([x, y]) => [-x, y]).reverse()) } };
   }
+  if (faceTextOf(s)) return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), zFlip: true };
   if (s.type === 'rect' || s.type === 'ellipse') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0) };
   if (s.type === 'mesh') return { ...s, z, x: -s.x, rotation: -(s.rotation || 0), flip: true };
   const mirror = (r) => r.map(([x, y]) => [-x, y]).reverse();

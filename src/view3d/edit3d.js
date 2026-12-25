@@ -16,7 +16,7 @@ import { isShown, isLocked, layerById, setOwnThickness } from '../core/layers.js
 import {
   canShell, shellOf, shellLayers, canEdge, edgeOf, edgeSize, edgeClamped,
   canForm, formOf, canCut, isCutter, revolveOf, sweepOf, solidRings, solidBBox, solidHit,
-  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale, canThread, threadOf,
+  solidSpan, tiltOf, tiltData, tiltPoint, canTilt, fullTurn, formScale, canThread, threadOf, faceTextOf,
 } from '../core/geometry.js';
 import { shapePieces, intersectPieces, piecesArea } from '../core/shapeOps.js';
 import { moveShapes3d, dropShapesOn, spinShapes3d, tiltModels, tiltShapes3d, setTilt, scaleShapes3d, setLift } from '../core/transform3d.js';
@@ -31,6 +31,7 @@ import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
 import { initLay } from './lay3d.js';
 import { initPull } from './pull3d.js';
+import { initText } from './text3d.js';
 import { initHoles } from './holes3d.js';
 import { createLogger } from '../core/log.js';
 
@@ -48,6 +49,7 @@ export const TOOLS_3D = {
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
   lay: { key: 'F', label: 'Lay on face', hint: 'Click the face that should lie on the build plate · Esc leaves' },
   hole: { key: 'H', label: 'Hole', hint: 'Choose a hole in the side panel, then click a face · Shift: whole mm · Esc leaves' },
+  text: { key: 'T', label: 'Text', hint: 'Type the text in the side panel, then click a face · Shift: whole mm · Esc leaves' },
   measure: { key: 'M', label: 'Measure', hint: 'Point at an edge for its length · click two points for the distance · Esc leaves' },
 };
 
@@ -82,12 +84,13 @@ export function initEdit3d(viewport, sidePanel) {
   const onText = (hint, text, warn) => { setHint(hint); if (text) setStatus(text, warn); };
   const measure = initMeasure(viewport, { rayFrom, onText });
   const holes = initHoles(viewport, { rayFrom, frame: printFrame, onText });
+  const text = initText(viewport, { rayFrom, frame: printFrame, onText, shapeAt: (hit) => shapeAt(hit), again: () => renderSidePanel() });
   const lay = initLay(viewport, {
     rayFrom, frame: printFrame, onText, shapeAt: (hit) => shapeAt(hit, { cutters: false }), done: () => setState({ tool3d: 'select' }),
   });
   const pull = initPull(viewport, { rayFrom, frame: printFrame, onText, again: () => refresh() });
   // The tools that click on the model without selecting or dragging it.
-  const pointTool = () => ({ measure, hole: holes, lay, pull })[appState.tool3d];
+  const pointTool = () => ({ measure, hole: holes, lay, pull, text })[appState.tool3d];
 
   // The shape under the pointer: the hit on the model, mapped back to the design.
   function pickShape(e) {
@@ -466,8 +469,10 @@ export function initEdit3d(viewport, sidePanel) {
   // ---------- 3D side panel: what's selected ----------
   function renderSidePanel() {
     if (!sidePanel) return;
+    if (appState.tool3d === 'text' && text.typing()) return; // the field being typed in stays
     const shapes = selectedShapes();
     sidePanel.replaceChildren();
+    if (appState.tool3d === 'text') { text.render(sidePanel, { sectionHead, note, pickRow, numRow }); return; }
     if (appState.tool3d === 'hole') { holes.render(sidePanel, { sectionHead, note, pickRow, numRow, again: renderSidePanel }); return; }
     if (appState.tool3d === 'pull') { pull.render(sidePanel, { sectionHead, note, numRow }); return; }
     if (!shapes.length) {
@@ -551,9 +556,14 @@ export function initEdit3d(viewport, sidePanel) {
     repeat.addEventListener('click', openRepeat);
     sidePanel.append(label, rest, center, repeat);
     renderArrange();
+    if (shapes.length === 1 && faceTextOf(shapes[0]) && shapes[0].type === 'text') {
+      const edit = Object.assign(document.createElement('button'), { type: 'button', className: 'action-btn', textContent: 'Edit text (T)…', title: 'Change the words, size, depth or angle, or click another place for it' });
+      edit.addEventListener('click', () => setTool('text'));
+      sidePanel.append(edit);
+    }
     renderTilt(shapes);
     // A thread takes the place of these.
-    if (!shapes.some(threadOf)) { renderForm(shapes); renderShell(shapes); renderEdges(shapes); }
+    if (!shapes.some((s) => threadOf(s) || faceTextOf(s))) { renderForm(shapes); renderShell(shapes); renderEdges(shapes); }
     renderThread(shapes);
     renderCutter(shapes);
   }
@@ -1022,7 +1032,7 @@ export function initEdit3d(viewport, sidePanel) {
   document.getElementById('addThreaded').addEventListener('click', openThreaded);
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
-    dom.style.cursor = /^(drop|measure|hole|lay|pull)$/.test(appState.tool3d) ? 'crosshair' : '';
+    dom.style.cursor = /^(drop|measure|hole|text|lay|pull)$/.test(appState.tool3d) ? 'crosshair' : '';
   }
 
   window.addEventListener('keydown', (e) => {
@@ -1033,7 +1043,7 @@ export function initEdit3d(viewport, sidePanel) {
     if (tool) { e.preventDefault(); setTool(tool); return; }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (/^(hole|lay|pull)$/.test(appState.tool3d)) setTool('select');
+      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (appState.tool3d === 'text' && text.clear()) { /* let go of the text; the next Esc leaves */ } else if (/^(hole|text|lay|pull)$/.test(appState.tool3d)) setTool('select');
       else if (appState.tool3d === 'drop') setTool('move');
       else setSelection([]);
       return;
@@ -1048,6 +1058,7 @@ export function initEdit3d(viewport, sidePanel) {
     if ('tool3d' in patch || 'mode' in patch) {
       measure.show(s.mode === 'view3d' && s.tool3d === 'measure');
       holes.show(s.mode === 'view3d' && s.tool3d === 'hole');
+      text.show(s.mode === 'view3d' && s.tool3d === 'text');
       lay.show(s.mode === 'view3d' && s.tool3d === 'lay');
       pull.show(s.mode === 'view3d' && s.tool3d === 'pull');
     }

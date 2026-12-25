@@ -8,12 +8,13 @@ import {
 } from 'replicad';
 import {
   localOutline, localPieces, worldOutline, isClosed, isFilled, hasLine, lineReach, bboxOfPoints, hasPieces, shellOf, shellLayers,
-  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter, threadOf,
+  edgeOf, edgeSize, edgeInset, formOf, formScale, sweepHalf, isCutter, threadOf, faceTextOf,
 } from '../core/geometry.js';
 import { shapePieces, shapeParts, subtractPieces, mergePieces, intersectPieces, piecesArea, growPieces, strokePieces } from '../core/shapeOps.js';
 import { createMemo, createIds } from './buildCache.js';
 import { cutterSolid, loadManifold, manifoldReady, solidOf, subtractAll } from './meshCut.js';
 import { meshFrom, placedThread, threadSolid } from './thread.js';
+import { faceTextSolid } from './faceText.js';
 import { splitMeshes } from './split.js';
 import { findFloating, meshSlabs } from './floating.js';
 import { ShapeUtils, Vector2 } from 'three';
@@ -32,7 +33,7 @@ const listId = createIds();
 //   tiltKey:  the same, turned over by its tilt.
 const flatKey = (s) => (s.flatKey ??= intern(`f|${s.geoKey}|${JSON.stringify([s.noFill, s.stroke, s.x, s.y, s.rotation])}`));
 const solidKey = (s) => (s.solidKey ??= intern(`s|${s.geoKey}|${JSON.stringify([
-  s.noFill, s.stroke, s.thickness, s.edge, s.shell, s.form, s.thread, s.cut && !!s.thread, s.zFlip, s.revolveData?.pieces, s.revolveData?.angle,
+  s.noFill, s.stroke, s.thickness, s.edge, s.shell, s.form, s.thread, s.cut && !!s.thread, s.onFace, s.zFlip, s.revolveData?.pieces, s.revolveData?.angle,
 ])}`));
 const worldKey = (s) => (s.worldKey ??= intern(`w|${solidKey(s)}|${JSON.stringify([
   s.x, s.y, s.z, s.rotation, s.colorId, s.revolveData?.center, s.revolveData?.start, s.sweepData,
@@ -953,7 +954,7 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
       const slabs = meshSolid(m.cutKey || m.key || `${worldKey(m.s)}|${!!m.s.flip}`, m, m.z0, m.z1, stepsIn(m.z1 - m.z0, 60));
       // Where a file with holes in its surface gives no cross-section, its outline stands in.
       const filled = (lo, hi) => slabs(lo, hi).map((sl) => (sl.pieces.length ? sl : { ...sl, pieces: itemPieces({ s: m.s }) }));
-      return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: !m.cutKey, slabs: m.cutKey ? slabs : filled };
+      return { s: m.s, z0: m.z0, z1: m.z1, box: m.box, cut: true, whole: !m.cutKey && !m.wins, slabs: m.cutKey ? slabs : filled };
     }),
   ];
   const cutters = [
@@ -974,9 +975,12 @@ function floatingProblems({ shapes, tilted, models, cutters3d, step }) {
   return [...out, { id: rest[0].id, ids: rest.map((p) => p.id), name: `${rest.length} more shapes`, message: 'are floating or have floating parts', floating: true }];
 }
 
-// Threads need the mesh library, and so do models that something cuts; without it there is a warning.
+// Made with the mesh library: threads, and text on a face.
+const isCarved = (s) => !!(threadOf(s) || faceTextOf(s));
+
+// Those need the mesh library, and so do models that something cuts; without it there is a warning.
 async function prepare(shapes) {
-  if (shapes.some(threadOf) || (shapes.some((s) => s.type === 'mesh') && shapes.some(isCutter))) await loadManifold().catch((err) => log('mesh library:', err?.message || err));
+  if (shapes.some(isCarved) || (shapes.some((s) => s.type === 'mesh') && shapes.some(isCutter))) await loadManifold().catch((err) => log('mesh library:', err?.message || err));
 }
 
 // shapes: visible shapes in stack order (bottom first) with resolved base height `z`.
@@ -986,7 +990,7 @@ function buildModel(shapes, quality) {
   const items = [];
   const meshItems = [];
   const tilted = [];
-  const threaded = []; // printed threads and threaded holes: meshes, like imported models
+  const carved = []; // threads and text on a face, printed or cut: meshes, like imported models
   const step = EDGE_STEP[quality] || EDGE_STEP.preview;
 
   for (const s of shapes) {
@@ -998,7 +1002,7 @@ function buildModel(shapes, quality) {
       continue;
     }
     if (s.type === 'text' && !(s.params.pieces || []).length) { problems.push({ id: s.id, name: s.name, message: 'could not be made solid: it has no text' }); continue; }
-    if (threadOf(s)) { threaded.push(s); continue; }
+    if (isCarved(s)) { carved.push(s); continue; }
     if (s.tiltData) { tilted.push(s); continue; }
     const base = { s, z0: s.z, z1: s.z + s.thickness, box: footprint(s) };
     if (isProfiled(s)) {
@@ -1140,7 +1144,7 @@ function buildModel(shapes, quality) {
   // ones as they are, straight ones made as solids for this).
   const tiltedMeshes = []; // for the floating parts check
   let straightCutters = null;
-  const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && !threadOf(s) && s.thickness > 0).flatMap((s) => {
+  const straightCuts = () => (straightCutters ??= shapes.filter((s) => isCutter(s) && !s.tiltData && !isCarved(s) && s.thickness > 0).flatMap((s) => {
     try {
       return memo(`straightcut|${step}|${worldKey(s)}`, () => shapeSolids(s, step).solids)
         .map(({ solid }, i) => ({ key: `${worldKey(s)}.${i}`, s, solid, box: footprint(s), z0: s.z, z1: s.z + s.thickness }));
@@ -1174,20 +1178,29 @@ function buildModel(shapes, quality) {
     }
   }
 
-  // Threads: printed ones are cut and added like models, threaded holes are cut last (below).
+  // Threads and text on a face: printed ones are cut and added like models, cutters go last (below).
+  // Text also takes its place out of what has another color.
   const threadCuts = [];
-  for (const s of threaded) {
+  const winners = [];
+  for (const s of carved) {
+    const text = faceTextOf(s);
     try {
-      const own = memo(`thread|${quality}|${JSON.stringify([s.thread, s.width, s.thickness, !!s.cut])}`, () => ({ solid: threadSolid(s, quality) })).solid;
+      const own = text ? memo(`facetext|${quality}|${solidKey(s)}`, () => ({ solid: faceTextSolid(s, quality) })).solid
+        : memo(`thread|${quality}|${JSON.stringify([s.thread, s.width, s.thickness, !!s.cut])}`, () => ({ solid: threadSolid(s, quality) })).solid;
       const key = `threadat|${quality}|${tiltKey(s)}`;
       const made = memo(key, () => { const solid = placedThread(s, own); return { solid, mesh: meshFrom(solid) }; });
       const td = s.tiltData, at = td ? { box: td.box, z0: td.z0, z1: td.z1 } : { box: footprint(s), z0: s.z, z1: s.z + s.thickness };
-      if (!isCutter(s)) { meshItems.push({ s, colorId: s.colorId, thread: made.solid, key, ...made.mesh, ...at }); continue; }
+      if (!isCutter(s)) {
+        meshItems.push({ s, colorId: s.colorId, thread: made.solid, wins: !!text, key, ...made.mesh, ...at });
+        // Level with the face: reaching just past it, so no skin is left.
+        if (text) winners.push({ key, colorId: s.colorId, s, ...at, solid: text.style === 'flush' ? memo(`${key}|past`, () => { const past = faceTextSolid(s, quality, 0.01); try { return { solid: placedThread(s, past) }; } finally { past.delete(); } }).solid : made.solid });
+        continue;
+      }
       const M = 1; // the extra room makes it a little wider than the shape
       threadCuts.push({ key, s, solid: made.solid, box: { minX: at.box.minX - M, minY: at.box.minY - M, maxX: at.box.maxX + M, maxY: at.box.maxY + M }, z0: at.z0 - M, z1: at.z1 + M });
       if (quality !== 'export') outputs.push({ colorId: CUT_ID, layerId: s.layerId ?? null, mesh: memo(`${key}|ghost`, () => smoothShaded(made.mesh)) });
     } catch (err) {
-      problems.push({ id: s.id, name: s.name, message: `could not be made a thread: ${err.message || 'its sizes don\'t fit'}` });
+      problems.push({ id: s.id, name: s.name, message: `could not be ${text ? 'put on its face' : 'made a thread'}: ${err.message || 'its sizes don\'t fit'}` });
     }
   }
 
@@ -1208,20 +1221,21 @@ function buildModel(shapes, quality) {
       }
     }
     if (!mi.triangles.length) continue;
-    const other = [...items, ...meshItems].find((o) => o !== mi && !o.cutter && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
+    const other = [...items, ...meshItems].find((o) => o !== mi && !o.cutter && !o.wins && !mi.wins && !(mi.s.params.fitId && mi.s.params.fitId === o.s.params.fitId) && o.colorId !== mi.colorId && overlaps(o, mi) && areasOverlap(mi, o));
     // A bolt in its hole stands inside the outline of what the hole is in.
     const inHole = other && mi.thread && shapes.some((c) => isCutter(c) && within(mi.box, c.tiltData?.box || footprint(c)));
     if (other && !inHole) problems.push({ id: mi.s.id, name: mi.s.name, message: `overlaps ${other.s.name}: ${mi.thread ? 'threads' : 'models'} aren't trimmed yet, so the slicer decides the color where they overlap` });
-    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, mesh: mi.thread && quality !== 'export' ? memo(`${own}|${mi.cutKey || ''}|shown`, () => smoothShaded({ positions: mi.positions, triangles: mi.triangles })) : { positions: mi.positions, triangles: mi.triangles } });
+    outputs.push({ colorId: mi.s.colorId, layerId: mi.s.layerId ?? null, wins: mi.wins, mesh: mi.thread && quality !== 'export' ? memo(`${own}|${mi.cutKey || ''}|shown`, () => smoothShaded({ positions: mi.positions, triangles: mi.triangles })) : { positions: mi.positions, triangles: mi.triangles } });
   }
 
-  // Threaded holes: out of everything they reach, whatever it is.
-  if (threadCuts.length) {
+  // Threaded holes and cut-in text: out of everything they reach, whatever it is. Printed text: out of
+  // other colors.
+  if (threadCuts.length || winners.length) {
     const failed = new Set();
     for (const o of outputs) {
       if (o.colorId === CUT_ID) continue;
       const positions = o.mesh.positions || o.mesh.vertices, b = memo(`box|${listId(positions)}`, () => meshBox(positions), 2);
-      const by = threadCuts.filter((c) => reach3d(c, b, b.z0, b.z1));
+      const by = [...threadCuts, ...(o.wins ? [] : winners.filter((w) => w.colorId !== o.colorId))].filter((c) => reach3d(c, b, b.z0, b.z1));
       if (!by.length) continue;
       try {
         o.mesh = memo(`threadcut|${listId(positions)}|${by.map((c) => c.key)}`, () => {
@@ -1244,7 +1258,7 @@ function buildModel(shapes, quality) {
   try {
     const lost = new Set(problems.filter((p) => p.message.startsWith('could not be')).map((p) => p.id)); // not in the model
     problems.push(...floatingProblems({
-      shapes: shapes.filter((s) => s.type !== 'mesh' && !s.tiltData && !(threadOf(s) && !isCutter(s)) && s.thickness > 0 && !lost.has(s.id)),
+      shapes: shapes.filter((s) => s.type !== 'mesh' && !s.tiltData && !(isCarved(s) && !isCutter(s)) && s.thickness > 0 && !lost.has(s.id)),
       tilted: tiltedMeshes, models: meshItems, cutters3d, step,
     }));
   } catch (err) {

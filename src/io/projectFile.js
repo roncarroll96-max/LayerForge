@@ -122,6 +122,12 @@ export function parseProject(text, fileName = 'Untitled') {
           lead: ['top', 'bottom', 'none'].includes(s.thread.lead) ? s.thread.lead : 'both',
         },
       } : {}),
+      ...(s.onFace ? {
+        onFace: {
+          style: ['cut', 'flush'].includes(s.onFace.style) ? s.onFace.style : 'raised',
+          r: num(s.onFace.r, 0), slope: num(s.onFace.slope, 0), turn: num(s.onFace.turn, 0),
+        },
+      } : {}),
       ...(s.cut ? { cut: true } : {}),
       ...(s.tilt && (Number.isFinite(s.tilt.x) || Number.isFinite(s.tilt.y)) ? { tilt: { x: num(s.tilt.x, 0), y: num(s.tilt.y, 0) } } : {}),
       ...(s.revolve ? {

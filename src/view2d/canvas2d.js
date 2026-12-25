@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe, is2dMode } from '../core/appState.js';
-import { localPieces, localRings, localOutline, outlineToken, shapesBBox, DEG, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld, tiltData } from '../core/geometry.js';
+import { localPieces, localRings, localOutline, outlineToken, shapesBBox, DEG, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld, faceTextOf, tiltData } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
@@ -337,7 +337,7 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     const top = b.reduce((p, q) => (q[1] < p[1] ? q : p));
     ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
     ctx.font = '600 11px Segoe UI, sans-serif';
-    ctx.fillText(`tilted ${Math.round(shape.tilt.x || 0)}°, ${Math.round(shape.tilt.y || 0)}°`, top[0] + 4, top[1] - 4);
+    ctx.fillText(faceTextOf(shape) ? 'on a face' : `tilted ${Math.round(shape.tilt.x || 0)}°, ${Math.round(shape.tilt.y || 0)}°`, top[0] + 4, top[1] - 4);
   }
 
   // A swept shape seen from above: the bar's band along its outline, the path dashed inside it.

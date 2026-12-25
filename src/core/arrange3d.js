@@ -3,7 +3,7 @@
 import { appState } from './appState.js';
 import { addCopies, beginGesture, changeDoc, endGesture, selectedShapes, setSelection, updateShapes, wholeGroups } from './document.js';
 import { keyUnit, mirrorLocalX, selectionUnits } from './shapeCommands.js';
-import { formOf, fullTurn, isCutter, matMul, revolveOf, rotZ, solidBBox, solidSpan, sweepOf, threadOf, turnAngles } from './geometry.js';
+import { formOf, fullTurn, isCutter, matMul, revolveOf, rotZ, solidBBox, solidSpan, sweepOf, faceTextOf, threadOf, turnAngles } from './geometry.js';
 import { getMesh } from './meshStore.js';
 import { meshShapeFromTriangles } from '../io/meshShapes.js';
 
@@ -66,7 +66,7 @@ const SWAP = { top: 'bottom', bottom: 'top' };
 
 // Whether a shape can be turned upside down by changing it, without tilting it.
 function turnsOver(s) {
-  if (revolveOf(s)) return false;
+  if (revolveOf(s) || faceTextOf(s)) return false;
   if (sweepOf(s)) return /^(round|square)$/.test(sweepOf(s).profile);
   const f = formOf(s);
   return !f || f.kind === 'sphere' || (f.kind === 'taper' && f.top >= 0.1 && f.top <= 10);
@@ -117,6 +117,7 @@ function mirrorShape(s, axis, at, layers) {
     turn = matMul(M, matMul(R, matMul(FLIP.y, rotZ(angle >= 360 ? 0 : -angle))));
   } else {
     mirrorLocalX(s);
+    if (s.onFace) s.onFace = { ...s.onFace, turn: -s.onFace.turn };
     turn = matMul(M, matMul(R, FLIP.x));
   }
 

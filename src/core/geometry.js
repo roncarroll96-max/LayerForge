@@ -148,6 +148,48 @@ export function revolveData(s) {
 export const canThread = (s) => s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-3 && !s.noFill && !hasLine(s) && !revolveOf(s) && !sweepOf(s);
 export const threadOf = (s) => (s.thread?.pitch > 0 && canThread(s) ? s.thread : null);
 
+// ---------- text on a face ----------
+// shape.onFace = { style, r, slope, turn }: letters that sit on a face of something (see faceText.js),
+// bent around it when it is round.
+//   style  'raised', 'cut' (a cutter) or 'flush' (its own color, level with the face)
+//   r      radius of the face at the middle of the text (0: flat; less than 0: inside a hollow)
+//   slope  degrees the face leans back from the axis it goes around (a cone)
+//   turn   degrees from the text's up to that axis
+const FACE_LEVEL = { raised: (t) => 0.2 - t / 2, cut: (t) => t / 2 - 0.3, flush: (t) => t / 2 };
+export const faceTextOf = (s) => (s.onFace && (s.type === 'text' || s.type === 'region') && !s.noFill && !hasLine(s) ? s.onFace : null);
+// The height of the face in the shape's own coordinates (0: its middle). Raised letters reach 0.2 mm into
+// it, cutters stick 0.3 mm out.
+export const faceLevel = (s) => FACE_LEVEL[s.onFace.style](s.thickness);
+
+// Why text of this size can't go around the face, or ''.
+export function faceTextProblem({ r, slope = 0 }, width, height) {
+  if (!r) return '';
+  if (width > Math.PI * 2 * Math.abs(r) * 0.98) return 'The text is too long to go around: make it smaller';
+  return Math.abs(Math.sin(slope * DEG)) * Math.hypot(width, height) / 2 > Math.abs(r) * 0.8 ? 'The text is too big for this slope: make it smaller' : '';
+}
+
+// Bends a point of the flat letters (own coordinates, from the middle) around the face.
+export function bendPoint({ r, slope = 0, turn = 0 }, level, [x, y, z]) {
+  if (!r) return [x, y, z];
+  const c = Math.cos(turn * DEG), n = Math.sin(turn * DEG), cs = Math.cos(slope * DEG), sn = Math.sin(slope * DEG);
+  const across = x * c + y * n, along = y * c - x * n, h = z - level;
+  const a = across / r, rho = r - along * sn + h * cs, up = along * cs + h * sn;
+  const out = rho * Math.cos(a) - r, side = rho * Math.sin(a), rise = up * cs - out * sn;
+  return [side * c - rise * n, side * n + rise * c, out * cs + up * sn + level];
+}
+// The place on the face next to a point (own coordinates): { x, y } on the flat letters, and the
+// face's direction there.
+export function unbendPoint({ r, slope = 0, turn = 0 }, level, [x, y, z]) {
+  if (!r) return { x, y, normal: [0, 0, 1] };
+  const c = Math.cos(turn * DEG), n = Math.sin(turn * DEG), cs = Math.cos(slope * DEG), sn = Math.sin(slope * DEG);
+  const side = x * c + y * n, rise = y * c - x * n, h = z - level;
+  const out = h * cs - rise * sn, up = h * sn + rise * cs, k = Math.sign(r);
+  const a = Math.atan2(side * k, (out + r) * k), rho = k * Math.hypot(side, out + r);
+  const across = a * r, along = up * cs - (rho - r) * sn;
+  const nOut = Math.cos(a) * cs, nSide = Math.sin(a) * cs, nRise = sn * cs - nOut * sn;
+  return { x: across * c - along * n, y: across * n + along * c, normal: [nSide * c - nRise * n, nSide * n + nRise * c, nOut * cs + sn * sn] };
+}
+
 // ---------- sweep ----------
 // shape.sweep = { profile: 'round' | 'half' | 'square' | 'v', width }: a bar of that cross-section
 // runs along the shape's outline (open lines too); its height is the shape's thickness.
@@ -186,11 +228,10 @@ export function tiltOf(s) {
   return Math.abs(x) > 1e-6 || Math.abs(y) > 1e-6 ? { x, y } : null;
 }
 
-const RAD = Math.PI / 180;
 export const matMul = (a, b) => a.map((row) => [0, 1, 2].map((c) => row[0] * b[0][c] + row[1] * b[1][c] + row[2] * b[2][c]));
-export const rotX = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[1, 0, 0], [0, c, -n], [0, n, c]]; };
-export const rotY = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, 0, n], [0, 1, 0], [-n, 0, c]]; };
-export const rotZ = (d) => { const c = Math.cos(d * RAD), n = Math.sin(d * RAD); return [[c, -n, 0], [n, c, 0], [0, 0, 1]]; };
+export const rotX = (d) => { const c = Math.cos(d * DEG), n = Math.sin(d * DEG); return [[1, 0, 0], [0, c, -n], [0, n, c]]; };
+export const rotY = (d) => { const c = Math.cos(d * DEG), n = Math.sin(d * DEG); return [[c, 0, n], [0, 1, 0], [-n, 0, c]]; };
+export const rotZ = (d) => { const c = Math.cos(d * DEG), n = Math.sin(d * DEG); return [[c, -n, 0], [n, c, 0], [0, 0, 1]]; };
 
 export const matMulVec = (m, v) => m.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
 
@@ -203,9 +244,9 @@ export function turnAngles(R) {
   const sy = -R[2][0];
   if (Math.abs(sy) > 1 - 1e-9) {
     // Straight up or down: the X tilt and the spin turn the same way, so it all goes into the spin.
-    return { spin: r(Math.atan2(-R[0][1], R[1][1]) / RAD), x: 0, y: r(Math.sign(sy) * 90) };
+    return { spin: r(Math.atan2(-R[0][1], R[1][1]) / DEG), x: 0, y: r(Math.sign(sy) * 90) };
   }
-  return { spin: r(Math.atan2(R[1][0], R[0][0]) / RAD), x: r(Math.atan2(R[2][1], R[2][2]) / RAD), y: r(Math.asin(sy) / RAD) };
+  return { spin: r(Math.atan2(R[1][0], R[0][0]) / DEG), x: r(Math.atan2(R[2][1], R[2][2]) / DEG), y: r(Math.asin(sy) / DEG) };
 }
 
 function convexHull(pts) {
@@ -229,6 +270,19 @@ function standingPoints(s) {
   // Turned around the shape's own centre (a revolve's around its axis), which a spin keeps.
   const [cx, cy] = revolveData(s)?.center || [s.x, s.y];
   const pts = [];
+  const face = faceTextOf(s);
+  if (face?.r) {
+    const c = Math.cos((s.rotation || 0) * DEG), n = Math.sin((s.rotation || 0) * DEG), level = faceLevel(s);
+    for (const ring of localRings(s)) {
+      for (const [px, py] of ring) {
+        for (const pz of [-t / 2, t / 2]) {
+          const [x, y, z] = bendPoint(face, level, [px, py, pz]);
+          pts.push([s.x + x * c - y * n, s.y + x * n + y * c, z0 + t / 2 + z]);
+        }
+      }
+    }
+    if (pts.length) return { pts, center: [cx, cy, z0 + t / 2], rings };
+  }
   for (const u of us) {
     const f = form ? formScale(form, u) : 1;
     const z = z0 + u * t;
@@ -248,7 +302,7 @@ function standingPoints(s) {
 // lowest point is at its base height. rings: its outline seen from above (convex), z0..z1 its
 // height. The 3D build gets the same numbers (modelBuilder), so the two always agree.
 export function tiltData(s) {
-  const t = tiltOf(s);
+  const t = tiltOf(s) || (faceTextOf(s)?.r ? { x: 0, y: 0 } : null); // (bent letters stand like tilted ones)
   if (!t) return null;
   const r = s.rotation || 0;
   const m = matMul(rotZ(r), matMul(rotY(t.y), matMul(rotX(t.x), rotZ(-r))));
@@ -304,7 +358,7 @@ export function solidSpan(s) {
 export function solidBBox(shapes) {
   const all = [];
   for (const s of shapes) {
-    const pad = tiltOf(s) ? 0 : solidReach(s);
+    const pad = tiltOf(s) || faceTextOf(s) ? 0 : solidReach(s);
     for (const ring of solidRings(s)) for (const [x, y] of ring) all.push([x - pad, y - pad], [x + pad, y + pad]);
   }
   return all.length ? bboxOfPoints(all) : null;

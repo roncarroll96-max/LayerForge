@@ -16,7 +16,8 @@ const back = (R, v) => [0, 1, 2].map((c) => R[0][c] * v[0] + R[1][c] * v[1] + R[
 
 // Round sides are shown and exported as many small flats. Here is the true surface at a point near
 // one: { point, normal, level } (design coordinates), or null for what isn't round. level: the same
-// place halfway up the object.
+// place halfway up the object. curve: { r (less than 0: hollow), axis } when it goes round in a circle
+// with straight sides, so text can follow it.
 export function roundSurface(point, normal) {
   for (const s of [...appState.doc.shapes].reverse()) {
     if (s.type !== 'ellipse' || !isShown(s) || hasLine(s) || revolveOf(s) || threadOf(s)) continue;
@@ -38,6 +39,8 @@ export function roundSurface(point, normal) {
       return {
         point: place(p[2], k), normal: matMulVec(R, g).map((v) => (isCutter(s) ? -v : v)),
         level: form ? null : place(0, k),
+        curve: Math.abs(s.width - s.height) < 1e-3 && (!form || form.kind === 'taper')
+          ? { r: a * f * side * (isCutter(s) ? -1 : 1), axis: matMulVec(R, [0, 0, 1]) } : null,
       };
     }
   }

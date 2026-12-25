@@ -208,3 +208,17 @@ export async function pull(point, normal, by) {
 export const shapesNow = async () => (await import('/src/core/appState.js')).appState.doc.shapes.map((s) => structuredClone(s));
 export const addThreaded = async (kind, sizes) => (await import('/src/core/threadParts.js')).addThreaded(kind, sizes);
 export const threadFor = async (...a) => (await import('/src/core/threads.js')).threadFor(...a);
+
+// Puts text on a face, as the Text tool does. curve: { r, axis } for a round face.
+export async function faceText(words, { size = 8, font, ...settings }, spot) {
+  const { textShapeProps } = await import('/src/text/textCommands.js');
+  const { placeFaceText } = await import('/src/core/faceText.js');
+  const props = await textShapeProps(words, [0, 0], { size });
+  return placeFaceText({ style: 'raised', depth: 1, angle: 0, props, ...settings }, { room: 50, ...spot });
+}
+export async function roundFace(point, normal) { return (await import('/src/core/sideHoles.js')).roundSurface(point, normal); }
+export const updateText = async (id, patch) => (await import('/src/text/textCommands.js')).updateText(id, patch);
+export async function vertices(colorId) {
+  const { parts } = await cad.buildModel(modelShapes({ forExport: true }), 'export');
+  return parts.filter((p) => p.colorId === colorId).flatMap(({ positions: p }) => Array.from({ length: p.length / 3 }, (_, i) => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]));
+}

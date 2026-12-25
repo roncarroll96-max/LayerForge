@@ -2,19 +2,16 @@
 // into it. core/holes.js knows the sizes and makes the cutters, core/sideHoles.js turns them for sides
 // and slopes.
 import * as THREE from 'three';
-import { appState } from '../core/appState.js';
-import { isShown } from '../core/layers.js';
-import { isCutter, solidBBox } from '../core/geometry.js';
-import { faceAt, sideMiddle } from '../core/pushPull.js';
-import { bodyAt, placeSideHole, roundSurface, turnInto } from '../core/sideHoles.js';
+import { createFaceSpots } from './faceSpot.js';
+import { bodyAt, placeSideHole, turnInto } from '../core/sideHoles.js';
 import { FINE } from '../core/threads.js';
 import { HOLE_KINDS, holeDefaults, holeProblem, materialAt, placeHole } from '../core/holes.js';
 
-const CATCH = 9; // px: how near the middle of an object catches
 const fmt = (v) => String(Math.round(v * 100) / 100);
 
 export function initHoles(viewport, { rayFrom, frame, onText }) {
-  const { scene, camera, dom, partsGroup, section } = viewport.internals;
+  const { scene, dom } = viewport.internals;
+  const faces = createFaceSpots(viewport, { rayFrom, frame });
   let kind = 'counterbore', size = 'M3', room = 0.2;
   let hole = holeDefaults(kind, size, room);
   let blind = 5; // the depth to go back to when "all the way through" is turned off
@@ -28,56 +25,12 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
   scene.add(ghost);
   let on = false, queued = null;
 
-  // The spot under the pointer: { x, y, z, down, lift, middle } in the design (down: which way the face
-  // looks), with { side, normal, round } when it isn't a flat top or underside; or null.
-  function spotAt(e) {
-    const hit = section.firstHit(rayFrom(e), partsGroup.children.filter((m) => !m.userData.ghost));
-    if (!hit || hit.cut) return null;
-    const f = frame(), lift = hit.object.position.z;
-    const [x, y, z] = f.map([hit.point.x, hit.point.y, hit.point.z - lift]);
-    const spot = { x, y, z, down: hit.normal.z > 0 !== f.flip, lift, middle: false };
-    if (Math.abs(hit.normal.z) < 0.999 || !materialAt([x, y], z, spot.down)) return sideSpot(spot, hit, e, f);
-    if (e.shiftKey) return { ...spot, x: Math.round(x), y: Math.round(y) };
-    const at = e.altKey ? null : middleNear(spot, e, f);
-    return at ? { ...spot, x: at[0], y: at[1], middle: true } : { ...spot, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
-  }
-  // On a side or slope. Catches the middle of a flat side, and halfway up a round one.
-  function sideSpot(spot, hit, e, f) {
-    const k = f.flip ? -1 : 1, near = [hit.normal.x * k, hit.normal.y, hit.normal.z * k];
-    const here = [spot.x, spot.y, spot.z], curve = roundSurface(here, near);
-    const normal = curve?.normal || near, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    const at = (p, middle = false) => ({ ...spot, x: p[0], y: p[1], z: p[2], side: true, normal, round: !!curve, middle });
-    const face = e.altKey || e.shiftKey || curve ? null : faceAt(here, near);
-    const middle = curve ? (e.altKey || e.shiftKey ? null : curve.level) : face && !face.why && !face.cutter ? sideMiddle(face) : null;
-    if (middle && pixels(f.map(middle), spot.lift, e) < CATCH) return at(middle, true);
-    if (curve) return at(curve.point);
-    // Round numbers, moved back onto the face.
-    const step = e.shiftKey ? 1 : 0.1, p = here.map((v) => Math.round(v / step) * step), off = dot(p.map((v, i) => v - here[i]), normal);
-    return at(p.map((v, i) => v - normal[i] * off));
-  }
-  function pixels([x, y, z], lift, e) {
-    const r = dom.getBoundingClientRect(), v = new THREE.Vector3(x, y, z + lift).project(camera);
-    return Math.hypot(((v.x + 1) / 2) * r.width - (e.clientX - r.left), ((1 - v.y) / 2) * r.height - (e.clientY - r.top));
-  }
-
-  // Everywhere a line leaves the model (mm along it), from a point and direction in the design.
-  const caster = new THREE.Raycaster();
-  function exits(p, dir, lift) {
-    const f = frame(), k = f.flip ? -1 : 1, [x, y, z] = f.map(p), d = new THREE.Vector3(dir[0] * k, dir[1], dir[2] * k);
-    caster.set(new THREE.Vector3(x, y, z + lift), d);
-    const meshes = partsGroup.children.filter((m) => !m.userData.ghost), sides = meshes.map((m) => m.material.side);
-    for (const m of meshes) m.material.side = THREE.DoubleSide;
-    const hits = caster.intersectObjects(meshes, false);
-    meshes.forEach((m, i) => { m.material.side = sides[i]; });
-    return hits.map((h) => ({ at: h.distance, out: h.face.normal.dot(d) > 0 }));
-  }
   // What there is to cut at a side spot: { room, far, over, layerId } (see placeSideHole), or null.
   function sideMaterial(spot, all) {
     const p = [spot.x, spot.y, spot.z], n = spot.normal, inward = n.map((v) => -v);
     const body = bodyAt(p, n);
     if (!body) return null;
-    const START = 0.02, step = (from, dir, d) => from.map((v, i) => v + dir[i] * d);
-    const behind = (q) => { const from = step(q, n, START); return Math.max(0, ...exits(from, inward, spot.lift).filter((h) => h.out && body.inside(step(from, inward, h.at))).map((h) => h.at - START)); };
+    const behind = (q) => faces.behind(q, n, spot.lift, body);
     const room = behind(p);
     if (!(room > 0.05)) return null;
     let far = room, over = 0;
@@ -88,26 +41,12 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
           const a = (i / 8) * Math.PI * 2, q = p.map((v, j) => v + (m[j][0] * Math.cos(a) + m[j][1] * Math.sin(a)) * wide * 0.49);
           if (wide === hole.diameter) far = Math.max(far, behind(q));
           // Inside a round hollow the material rises around the middle.
-          const first = spot.round && exits(step(q, inward, 0.05), n, spot.lift)[0];
+          const first = spot.round && faces.exits(q.map((v, k) => v + inward[k] * 0.05), n, spot.lift)[0];
           if (first?.out) over = Math.max(over, Math.min(first.at - 0.05, wide / 2));
         }
       }
     }
     return { room, far, over, layerId: body.layerId };
-  }
-
-  // The middle of an object close by (also of another hole, to put one over it).
-  function middleNear(spot, e, f) {
-    let best = null, near = CATCH;
-    for (const s of appState.doc.shapes) {
-      if (!isShown(s) || isCutter(s)) continue;
-      const b = solidBBox([s]);
-      if (!b) continue;
-      const c = [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
-      const d = pixels(f.map([...c, spot.z]), spot.lift, e);
-      if (d < near) { near = d; best = c; }
-    }
-    return best;
   }
 
   function draw(spot) {
@@ -133,7 +72,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
       const at = queued;
       queued = null;
       if (!on) return;
-      const spot = spotAt(at);
+      const spot = faces.spotAt(at);
       const material = spot && (spot.side ? sideMaterial(spot) : materialAt([spot.x, spot.y], spot.z, spot.down));
       const why = !spot ? '' : !material ? 'There is nothing to cut here' : holeProblem(kind, hole, material.room);
       draw(why || !material ? null : spot);
@@ -141,7 +80,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
     });
   }
   function click(e) {
-    const spot = spotAt(e);
+    const spot = faces.spotAt(e);
     if (!spot) { onText(hint(), 'Click a face of the model to put a hole there', true); return; }
     const material = spot.side ? sideMaterial(spot, true) : null;
     const r = spot.side ? (material ? placeSideHole(kind, size, hole, { point: [spot.x, spot.y, spot.z], normal: spot.normal, ...material }) : { ok: false, text: 'There is nothing to cut here' }) : placeHole(kind, size, hole, [spot.x, spot.y], spot.z, spot.down);

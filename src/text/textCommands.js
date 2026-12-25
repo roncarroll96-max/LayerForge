@@ -9,9 +9,10 @@ import {
   addShape, updateShapes, selectedShapes, getShape, replaceShapes, setSelection, beginGesture, endGesture,
   ungroupSelected,
 } from '../core/document.js';
-import { toWorld, DEG, copyStyle, tiltOf } from '../core/geometry.js';
+import { toWorld, DEG, copyStyle, faceTextOf, tiltOf } from '../core/geometry.js';
 import { regionFrom } from '../core/shapeCommands.js';
 import { convertToPath } from '../core/nodeCommands.js';
+import { frameOf, putOnFace } from '../core/faceText.js';
 import { getFont, DEFAULT_FONT } from './fonts.js';
 import { layoutText } from './textLayout.js';
 import { createLogger } from '../core/log.js';
@@ -77,6 +78,11 @@ export async function updateText(id, patch) {
   if (!s) return;
   const nat = s.params.natural || { w: s.width, h: s.height };
   const sx = nat.w ? s.width / nat.w : 1, sy = nat.h ? s.height / nat.h : 1;
+  const done = (sh) => {
+    sh.params.pieces = normalise(r.pieces, r.width, r.height);
+    sh.params.natural = { w: r.width, h: r.height };
+    sh.params.anchor = r.anchor;
+  };
   updateShapes([id], (sh) => {
     Object.assign(sh.params, patch);
     if (!r.pieces.length) { sh.params.pieces = []; return; } // empty text keeps its box for now
@@ -85,14 +91,19 @@ export async function updateText(id, patch) {
     const w = r.width * sx, h = r.height * sy;
     const a = s.rotation * DEG, c = Math.cos(a), sn = Math.sin(a);
     const ox = r.anchor[0] * sx, oy = r.anchor[1] * sy;
+    if (faceTextOf(s)) { // its middle stays where it is on the face
+      const place = frameOf(s);
+      sh.width = w; sh.height = h;
+      done(sh);
+      putOnFace(sh, place);
+      return;
+    }
     if (!('align' in patch)) { // a new alignment re-flows the lines inside the same spot
       sh.x = pin[0] - (ox * c - oy * sn);
       sh.y = pin[1] - (ox * sn + oy * c);
     }
     sh.width = w; sh.height = h;
-    sh.params.pieces = normalise(r.pieces, r.width, r.height);
-    sh.params.natural = { w: r.width, h: r.height };
-    sh.params.anchor = r.anchor;
+    done(sh);
   }, { coalesce: `text-${id}` });
   // New text uses the latest settings.
   const { font, size, letterSpacing, lineSpacing, align } = { ...s.params, ...patch };
@@ -108,7 +119,11 @@ export function effectiveSize(s) {
 export function setEffectiveSize(s, size) {
   const f = size / effectiveSize(s);
   if (!Number.isFinite(f) || f <= 0) return;
-  updateShapes([s.id], (sh) => { sh.width *= f; sh.height *= f; });
+  updateShapes([s.id], (sh) => {
+    const place = faceTextOf(sh) && frameOf(sh);
+    sh.width *= f; sh.height *= f;
+    if (place) putOnFace(sh, place);
+  });
 }
 
 // Text becomes a plain shape (its letters keep their outlines; the text is no longer editable).
@@ -132,7 +147,7 @@ export async function ungroupTextIntoLetters(texts) {
   const skipped = [];
   const jobs = [];
   for (const s of texts) {
-    if (tiltOf(s)) { skipped.push(`${s.name} (tilted: stand it upright first)`); continue; }
+    if (tiltOf(s) || faceTextOf(s)?.r) { skipped.push(`${s.name} (${faceTextOf(s) ? 'it is on the side of something' : 'tilted: stand it upright first'})`); continue; }
     const r = await layout(s.params, { letters: true });
     if (!r.letters?.length) { skipped.push(`${s.name} (no letters)`); continue; }
     jobs.push({ s, r });
