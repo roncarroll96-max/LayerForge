@@ -311,8 +311,38 @@ export function solidHit(s, pt, tol) {
   return hitTest(s, pt, tol);
 }
 
+// ---------- outlines ----------
+// Outlines are asked for many times per frame (drawing, picking, guides), so each shape's are
+// remembered until something they depend on changes. Point lists in params are replaced, never
+// changed in place, so comparing them by identity is enough. Callers must not change the results.
+const outlines = new WeakMap(); // shape -> { basis, at, ...what has been worked out }
+const basisOf = ({ type, width, height, params: p }) => [
+  type, width, height, p.pieces, p.nodes, p.more, p.pts, p.closed, p.cornerRadius, p.sides, p.points, p.innerRatio,
+];
+const sameList = (a, b) => a.every((v, i) => v === b[i]);
+
+function remembered(shape) {
+  const basis = basisOf(shape);
+  let c = outlines.get(shape);
+  if (!c || !sameList(c.basis, basis)) outlines.set(shape, c = { basis });
+  return c;
+}
+
+// The part that also depends on where the shape stands.
+function rememberedWorld(shape) {
+  const c = remembered(shape);
+  const { x, y, rotation } = shape;
+  if (!c.at || c.at.x !== x || c.at.y !== y || c.at.rotation !== rotation) c.at = { x, y, rotation };
+  return c.at;
+}
+
+// An object to keep things made from the shape's local outline in (such as canvas paths): it is
+// a new one whenever the outline changes.
+export const outlineToken = remembered;
+
 // Outline in local coordinates (centred, unrotated).
-export function localOutline(shape) {
+export const localOutline = (shape) => (remembered(shape).outline ??= makeLocalOutline(shape));
+function makeLocalOutline(shape) {
   const { width: w, height: h, params: p } = shape;
   switch (shape.type) {
     case 'rect': return roundedRect(w, h, p.cornerRadius || 0);
@@ -336,7 +366,8 @@ export function localOutline(shape) {
 
 // A 'region' (result of booleans/offset) is made of pieces, each an outer ring plus holes,
 // stored normalised to [-0.5, 0.5] like path points.
-export function localPieces(shape) {
+export const localPieces = (shape) => (remembered(shape).pieces ??= makeLocalPieces(shape));
+function makeLocalPieces(shape) {
   const { width: w, height: h } = shape;
   const scale = (ring) => ring.map(([u, v]) => [u * w, v * h]);
   if (multiPath(shape)) return nestRings(localContours(shape).map((nodes) => flattenNodes(nodes, true)));
@@ -371,15 +402,13 @@ export function localRings(shape) {
 // Closed rings in world coordinates (for open lines: the centre line, one ring).
 export function worldRings(shape) {
   if (!hasPieces(shape)) return [worldOutline(shape)];
-  return localRings(shape).map((ring) => ring.map((p) => toWorld(shape, p)));
+  return worldPieces(shape).flatMap((pc) => [pc.outer, ...pc.holes]);
 }
 
-export function worldPieces(shape) {
-  return localPieces(shape).map((pc) => ({
-    outer: pc.outer.map((p) => toWorld(shape, p)),
-    holes: pc.holes.map((r) => r.map((p) => toWorld(shape, p))),
-  }));
-}
+export const worldPieces = (shape) => (rememberedWorld(shape).pieces ??= localPieces(shape).map((pc) => ({
+  outer: pc.outer.map((p) => toWorld(shape, p)),
+  holes: pc.holes.map((r) => r.map((p) => toWorld(shape, p))),
+})));
 
 export function toWorld(shape, [lx, ly]) {
   const a = shape.rotation * DEG, c = Math.cos(a), s = Math.sin(a);
@@ -392,9 +421,9 @@ export function toLocal(shape, [wx, wy]) {
   return [dx * c - dy * s, dx * s + dy * c];
 }
 
-export function worldOutline(shape) {
-  return localOutline(shape).map((p) => toWorld(shape, p));
-}
+export const worldOutline = (shape) => (rememberedWorld(shape).outline ??= localOutline(shape).map((p) => toWorld(shape, p)));
+
+const worldBox = (shape) => (rememberedWorld(shape).box ??= bboxOfPoints(worldOutline(shape)));
 
 export function bboxOfPoints(pts) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -407,16 +436,21 @@ export function bboxOfPoints(pts) {
 
 // Axis-aligned world box around one or more shapes (lines include the part past the outline).
 export function shapesBBox(shapes) {
-  const all = [];
+  const out = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
   for (const s of shapes) {
-    const pts = worldOutline(s);
+    const b = worldBox(s);
     const pad = lineReach(s);
-    for (const [x, y] of pts) all.push([x - pad, y - pad], [x + pad, y + pad]);
+    out.minX = Math.min(out.minX, b.minX - pad); out.maxX = Math.max(out.maxX, b.maxX + pad);
+    out.minY = Math.min(out.minY, b.minY - pad); out.maxY = Math.max(out.maxY, b.maxY + pad);
   }
-  return all.length ? bboxOfPoints(all) : null;
+  return out.minX <= out.maxX ? out : null;
 }
 
 export function hitTest(shape, pt, tolMm) {
+  // Nowhere near it (further than any line it has reaches): no need to look closer.
+  const b = worldBox(shape);
+  const far = tolMm + (shape.stroke?.width || 0) + (shape.params.strokeWidth || 0);
+  if (!(pt[0] >= b.minX - far && pt[0] <= b.maxX + far && pt[1] >= b.minY - far && pt[1] <= b.maxY + far)) return false;
   const pts = worldOutline(shape);
   if (pts.length < 2) return false;
   if (isClosed(shape) && (!isFilled(shape) || hasLine(shape))) {

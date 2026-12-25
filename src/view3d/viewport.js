@@ -44,6 +44,7 @@ export function createViewport(container, plate) {
     renderQueued = true;
     requestAnimationFrame(() => {
       renderQueued = false;
+      if (!container.clientWidth) return; // not showing; fit() draws it when it comes back
       if (controls.update()) requestRender(); // keep going while damping settles
       renderer.render(scene, camera);
     });

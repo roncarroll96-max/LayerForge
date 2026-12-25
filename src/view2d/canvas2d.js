@@ -1,6 +1,6 @@
 // 2D design view: camera (zoom/pan), rulers, grid, shapes, and pointer routing to the active tool.
 import { appState, subscribe, is2dMode } from '../core/appState.js';
-import { worldRings, worldPieces, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld, tiltData } from '../core/geometry.js';
+import { localPieces, localRings, localOutline, outlineToken, shapesBBox, DEG, isClosed, hasPieces, isFilled, hasLine, lineColorId, isCutter, sweepOf, sweepData, revolveOf, toWorld, tiltData } from '../core/geometry.js';
 import { colorHex } from '../core/colors.js';
 import { isShown } from '../core/layers.js';
 import { createTools } from './tools2d.js';
@@ -213,87 +213,103 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.lineWidth = 1;
   }
 
-  // One sub-path per ring; regions fill with the even-odd rule so holes stay open.
-  function tracePath(shape) {
-    const closed = isClosed(shape);
-    ctx.beginPath();
-    for (const ring of worldRings(shape)) {
-      ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      if (closed) ctx.closePath();
+  // ---------- outlines as canvas paths ----------
+  // Each shape's outline is kept as a path in its own mm and only moved into place per frame, so
+  // panning, zooming and dragging don't go through its points again.
+  function addRings(path, rings, close) {
+    for (const ring of rings) {
+      ring.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+      if (close) path.closePath();
     }
+    return path;
   }
 
-  // The area a closed shape encloses (holes stay open): its pieces, or its outline.
-  function traceArea(shape) {
-    ctx.beginPath();
-    const rings = hasPieces(shape) ? worldPieces(shape).flatMap((pc) => [pc.outer, ...pc.holes]) : worldRings(shape);
-    for (const ring of rings) {
-      ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-    }
+  // From a shape's own mm (or, without one, design mm) to the screen.
+  function toScreenMatrix(shape) {
+    const k = cam.scale;
+    if (!shape) return new DOMMatrix([k, 0, 0, -k, cam.ox, cam.oy]);
+    const a = (shape.rotation || 0) * DEG, c = Math.cos(a) * k, n = Math.sin(a) * k;
+    return new DOMMatrix([c, -n, -n, -c, shape.x * k + cam.ox, -shape.y * k + cam.oy]);
+  }
+  function onScreen(path, shape) {
+    const p = new Path2D();
+    p.addPath(path, toScreenMatrix(shape));
+    return p;
+  }
+
+  // The outline: one sub-path per ring.
+  function outlinePath(shape) {
+    const kept = outlineToken(shape);
+    kept.canvasPath ??= addRings(new Path2D(), hasPieces(shape) ? localRings(shape) : [localOutline(shape)], isClosed(shape));
+    return onScreen(kept.canvasPath, shape);
+  }
+
+  // Fill a closed shape piece by piece (pieces of a combined shape may overlap without cancelling
+  // out), with the even-odd rule so holes stay open.
+  function fillPieces(shape, outline) {
+    const kept = outlineToken(shape);
+    kept.canvasPieces ??= localPieces(shape).map((pc) => addRings(new Path2D(), [pc.outer, ...pc.holes], true));
+    if (kept.canvasPieces.length === 1) { ctx.fill(outline, 'evenodd'); return; }
+    for (const p of kept.canvasPieces) ctx.fill(onScreen(p, shape), 'evenodd');
+  }
+
+  // Is any of the shape in view? (margin: px, for outlines drawn around it)
+  function inView(shape, margin = 4) {
+    const b = shapesBBox([shape]);
+    if (!b) return false;
+    const [x0, y0] = view.toScreen([b.minX, b.maxY]), [x1, y1] = view.toScreen([b.maxX, b.minY]);
+    // A sharp corner of a thick line can reach further than half its width.
+    const pad = margin + 4 * cam.scale * Math.max(shape.stroke?.width || 0, isClosed(shape) ? 0 : shape.params.strokeWidth || 1);
+    return x1 + pad >= 0 && x0 - pad <= size.w && y1 + pad >= 0 && y0 - pad <= size.h;
   }
 
   // A closed shape with its own fill and line settings. The line is drawn with the canvas: an
   // inside line is a double-width line clipped to the area, an outside one clipped to everything
   // but the area. A guide (no fill, no line) shows as a thin dashed outline.
   function drawStyled(shape, hex) {
+    const area = outlinePath(shape);
     if (isFilled(shape)) {
       ctx.fillStyle = hex;
-      if (hasPieces(shape)) {
-        for (const pc of worldPieces(shape)) {
-          ctx.beginPath();
-          for (const ring of [pc.outer, ...pc.holes]) {
-            ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-            ctx.closePath();
-          }
-          ctx.fill('evenodd');
-        }
-      } else {
-        traceArea(shape);
-        ctx.fill('evenodd');
-      }
+      fillPieces(shape, area);
     }
     if (!hasLine(shape)) {
-      traceArea(shape);
       ctx.setLineDash([4, 3]);
       ctx.strokeStyle = hex;
       ctx.lineWidth = 1.25;
-      ctx.stroke();
+      ctx.stroke(area);
       ctx.setLineDash([]);
       return;
     }
     const { width, align = 'center', join = 'sharp' } = shape.stroke;
     ctx.save();
     if (align !== 'center') {
-      traceArea(shape);
-      if (align === 'outside') ctx.rect(-1e5, -1e5, 2e5, 2e5); // everything but the area
-      ctx.clip('evenodd');
+      const clip = new Path2D(area);
+      if (align === 'outside') clip.rect(-1e5, -1e5, 2e5, 2e5); // everything but the area
+      ctx.clip(clip, 'evenodd');
     }
-    traceArea(shape);
     ctx.strokeStyle = colorHex(lineColorId(shape));
     ctx.lineWidth = Math.max(1, width * cam.scale * (align === 'center' ? 1 : 2));
     ctx.lineJoin = join === 'round' ? 'round' : 'miter';
     ctx.miterLimit = 4;
-    ctx.stroke();
+    ctx.stroke(area);
     ctx.restore();
   }
 
   // Cutters print nothing: a red dashed outline over a light hatch.
   function drawCutter(shape) {
-    traceArea(shape);
+    const area = outlinePath(shape);
     ctx.save();
-    ctx.clip('evenodd');
+    ctx.clip(area, 'evenodd');
     ctx.strokeStyle = 'rgba(239, 91, 91, 0.35)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let k = -size.h; k < size.w; k += 8) { ctx.moveTo(k, size.h); ctx.lineTo(k + size.h, 0); }
     ctx.stroke();
     ctx.restore();
-    traceArea(shape);
     ctx.setLineDash([5, 3]);
     ctx.strokeStyle = '#ef5b5b';
     ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.stroke(area);
     ctx.setLineDash([]);
   }
 
@@ -312,11 +328,10 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.strokeStyle = isCutter(shape) ? '#ef5b5b' : hex;
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    tracePath(shape);
     ctx.setLineDash([5, 4]);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
     ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.stroke(outlinePath(shape));
     ctx.setLineDash([]);
     const b = td.rings[0].map(view.toScreen);
     const top = b.reduce((p, q) => (q[1] < p[1] ? q : p));
@@ -332,12 +347,12 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.lineCap = sd.profile === 'square' ? 'butt' : 'round';
     ctx.strokeStyle = hex;
     ctx.lineWidth = Math.max(1, sd.width * cam.scale);
-    tracePath(shape);
-    ctx.stroke();
+    const path = outlinePath(shape);
+    ctx.stroke(path);
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
     ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.stroke(path);
     ctx.setLineDash([]);
   }
 
@@ -375,38 +390,22 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
       if (isCutter(shape)) { drawCutter(shape); continue; }
       if (sweepOf(shape)) { drawSweep(shape, hex); continue; }
       if (revolveOf(shape)) revolved.push(shape);
+      if (!inView(shape)) continue;
       if (isClosed(shape) && (!isFilled(shape) || hasLine(shape))) { drawStyled(shape, hex); continue; }
-      if (hasPieces(shape)) {
-        // Fill piece by piece: pieces of a combined shape may overlap without cancelling out.
+      const outline = outlinePath(shape);
+      if (isClosed(shape)) {
         ctx.fillStyle = hex;
-        for (const pc of worldPieces(shape)) {
-          ctx.beginPath();
-          for (const ring of [pc.outer, ...pc.holes]) {
-            ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-            ctx.closePath();
-          }
-          ctx.fill('evenodd');
-        }
-      }
-      tracePath(shape);
-      if (hasPieces(shape)) {
+        if (hasPieces(shape)) fillPieces(shape, outline); else ctx.fill(outline);
         ctx.strokeStyle = 'rgba(0,0,0,0.45)';
         ctx.lineWidth = 1;
-        ctx.stroke();
-      } else if (isClosed(shape)) {
-        ctx.fillStyle = hex;
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
       } else {
         ctx.strokeStyle = hex;
         // A filled shape broken open shows as a hairline until it's closed again.
         ctx.lineWidth = shape.params.hairline ? 1.5 : Math.max(1, (shape.params.strokeWidth || 1) * cam.scale);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.stroke();
       }
+      ctx.stroke(outline);
     }
     ctx.globalAlpha = 1;
     for (const shape of revolved) drawRevolveAxis(shape);
@@ -416,9 +415,8 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
     ctx.strokeStyle = '#f08a24';
     ctx.lineWidth = 1.5;
     for (const shape of appState.doc.shapes) {
-      if (!isShown(shape) || !sel.has(shape.id)) continue;
-      tracePath(shape);
-      ctx.stroke();
+      if (!sel.has(shape.id) || !isShown(shape) || !inView(shape)) continue;
+      ctx.stroke(outlinePath(shape));
     }
     ctx.setLineDash([]);
   }
@@ -441,18 +439,12 @@ export function createCanvas2D(canvas, { onCursor, onHint } = {}) {
 
   // The result the Boolean Assistant would make, in its color with a bright outline.
   function drawBooleanPreview({ pieces, colorId }) {
-    ctx.beginPath();
-    for (const pc of pieces) {
-      for (const ring of [pc.outer, ...pc.holes]) {
-        ring.map(view.toScreen).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-        ctx.closePath();
-      }
-    }
+    const path = onScreen(addRings(new Path2D(), pieces.flatMap((pc) => [pc.outer, ...pc.holes]), true));
     ctx.fillStyle = colorHex(colorId);
-    ctx.fill('evenodd');
+    ctx.fill(path, 'evenodd');
     ctx.strokeStyle = '#2ec4b6';
     ctx.lineWidth = 2;
-    ctx.stroke();
+    ctx.stroke(path);
   }
 
   function niceStep(minPx) {

@@ -15,7 +15,11 @@ export function initPanelTabs(panel) {
       t.tabIndex = on ? 0 : -1;
       if (on && focus) t.focus();
     }
-    for (const p of pages) p.hidden = p.dataset.panelPage !== name;
+    for (const p of pages) {
+      const open = p.dataset.panelPage === name;
+      p.hidden = !open;
+      if (open) p.dispatchEvent(new Event('tabshown')); // it may have skipped updates while hidden
+    }
     localStorage.setItem(KEY, name);
   }
 

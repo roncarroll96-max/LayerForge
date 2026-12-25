@@ -44,8 +44,10 @@ export function findColor(id) {
   return null;
 }
 
+const builtInHex = new Map(PALETTES.flatMap((p) => p.colors.map((c) => [c.id, c.hex])).reverse()); // first palette wins
+
 export function colorHex(id) {
-  return findColor(id)?.hex || '#bbbbbb';
+  return builtInHex.get(id) || findColor(id)?.hex || '#bbbbbb';
 }
 
 export function addCustomColor(name, hex) {

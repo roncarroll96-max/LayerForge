@@ -46,11 +46,24 @@ const redoStack = [];
 let gesture = null;           // open drag: the whole drag is one undo step
 let lastCoalesce = { key: null, time: 0 };
 
+// A copy of the design. The long point lists are shared with the shapes instead of copied (edits
+// replace them, they never change one in place), so an undo step stays small however detailed the
+// drawing is.
+const POINT_LISTS = new Set(['pieces', 'nodes', 'more', 'pts']);
+function copyShape(s) {
+  const { params, ...rest } = s;
+  const copy = structuredClone(rest);
+  copy.params = {};
+  for (const [k, v] of Object.entries(params || {})) copy.params[k] = POINT_LISTS.has(k) ? v : structuredClone(v);
+  return copy;
+}
+
 function snapshot() {
   const d = appState.doc;
-  return JSON.stringify({
-    shapes: d.shapes, groups: d.groups, layers: d.layers, activeLayerId: d.activeLayerId, faceDown: !!d.faceDown, plate: appState.plate,
-  });
+  return {
+    ...structuredClone({ groups: d.groups, layers: d.layers, activeLayerId: d.activeLayerId, faceDown: !!d.faceDown, plate: appState.plate }),
+    shapes: d.shapes.map(copyShape),
+  };
 }
 
 function pushUndo(coalesceKey) {
@@ -65,8 +78,8 @@ function pushUndo(coalesceKey) {
   redoStack.length = 0;
 }
 
-function restore(snap) {
-  const data = JSON.parse(snap);
+// (A snapshot is used once: undo and redo take it off their stack.)
+function restore(data) {
   appState.doc.shapes = data.shapes;
   appState.doc.groups = data.groups || {};
   if (data.layers) {

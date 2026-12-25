@@ -52,7 +52,13 @@ export function initPaletteBar() {
     return b;
   }
 
+  let shown = '';
   function render() {
+    // Every edit gets here; the bar itself seldom changes.
+    const inUse = [...new Set(appState.doc.shapes.map((s) => s.colorId))].filter((id) => appState.doc.embeddedColors?.[id]);
+    const now = JSON.stringify([appState.activePalette, appState.colorsVersion, appState.currentFilament, inUse, appState.doc.embeddedColors]);
+    if (now === shown) return;
+    shown = now;
     const palette = PALETTES.find((p) => p.id === appState.activePalette) || PALETTES[0];
     box.replaceChildren(...palette.colors.map((c) => swatch(c, palette.name, false)));
     const mine = customColors();

@@ -895,7 +895,9 @@ export function initEdit3d(viewport, sidePanel) {
   subscribe((s, patch) => {
     if ('tool3d' in patch) { syncButtons(); if (s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint); }
     if ('mode' in patch && s.mode === 'view3d') setHint(TOOLS_3D[s.tool3d].hint);
-    if ('selection' in patch || 'docVersion' in patch || 'mode' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch) refresh();
+    // Out of sight there is nothing to refresh; coming back to the 3D view is a mode change.
+    if ('mode' in patch) refresh();
+    else if (s.mode === 'view3d' && ('selection' in patch || 'docVersion' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch)) refresh();
   });
   syncButtons();
   refresh();
