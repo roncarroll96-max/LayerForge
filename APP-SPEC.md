@@ -89,6 +89,8 @@ face-down printing and an exploded 3D view.
 - **Scale (R):** width, depth and thickness handles (thickness gives the shapes their own); one
   shape scales along its own sides; thickness grows up from the layer.
 - **Drop on (D):** click an object to rest the selection on it, keeping its place across the plate.
+- **Lay on face (F):** click a flat face and the object (its group, or everything selected with it)
+  turns to lie on the build plate, as one solid thing, holes included.
 - **Hole (H):** ready-made holes (plain, screw, sunk socket head, countersunk, nut pocket, magnet,
   heat-set insert) with sizes from M2 to M8 and some extra room for printing. Click a flat top or
   underside to cut one; it is a group of cutters. Not on sides, slopes or imported models yet.

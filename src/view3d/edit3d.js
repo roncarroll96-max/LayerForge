@@ -1,7 +1,7 @@
 // Editing in the 3D view: click to select, handles to move, rotate and scale (one tool at a time:
 // Q select, W move, E rotate, R scale), drag a selected object to slide it and drop it onto
 // whatever is under it, and "Drop on" (D) to rest the selection on top of an object you click.
-// Measure (M) is in measure3d.js, Hole (H) in holes3d.js.
+// Measure (M) is in measure3d.js, Hole (H) in holes3d.js, Lay on face (F) in lay3d.js.
 //
 // While a handle is dragged only an outline of the selection moves (the model rebuilds when you
 // let go), so big designs stay smooth. Everything works in design coordinates; the 3D view may
@@ -27,6 +27,7 @@ import { align3d, canAlign, mirror3d } from '../core/arrange3d.js';
 import { openRepeat } from '../ui/repeatDialog.js';
 import { isTyping } from '../view2d/canvas2d.js';
 import { initMeasure } from './measure3d.js';
+import { initLay } from './lay3d.js';
 import { initHoles } from './holes3d.js';
 import { createLogger } from '../core/log.js';
 
@@ -41,6 +42,7 @@ export const TOOLS_3D = {
   rotate: { key: 'E', label: 'Rotate', hint: 'Drag the blue ring to spin, the red and green rings to tilt · Shift snaps to 15°' },
   scale: { key: 'R', label: 'Scale', hint: 'Drag a handle to stretch width (red), depth (green) or thickness (blue); the centre box scales evenly · Shift snaps to 5%' },
   drop: { key: 'D', label: 'Drop on', hint: 'Click the object to rest the selection on (it keeps its place across the plate) · Esc cancels' },
+  lay: { key: 'F', label: 'Lay on face', hint: 'Click the face that should lie on the build plate · Esc leaves' },
   hole: { key: 'H', label: 'Hole', hint: 'Choose a hole in the side panel, then click a flat face · Shift: whole mm · Esc leaves' },
   measure: { key: 'M', label: 'Measure', hint: 'Point at an edge for its length · click two points for the distance · Esc leaves' },
 };
@@ -76,13 +78,18 @@ export function initEdit3d(viewport, sidePanel) {
   const onText = (hint, text, warn) => { setHint(hint); if (text) setStatus(text, warn); };
   const measure = initMeasure(viewport, { rayFrom, onText });
   const holes = initHoles(viewport, { rayFrom, frame: printFrame, onText });
+  const lay = initLay(viewport, {
+    rayFrom, frame: printFrame, onText, shapeAt: (hit) => shapeAt(hit, { cutters: false }), done: () => setState({ tool3d: 'select' }),
+  });
   // The tools that click on the model without selecting or dragging it.
-  const pointTool = () => ({ measure, hole: holes })[appState.tool3d];
+  const pointTool = () => ({ measure, hole: holes, lay })[appState.tool3d];
 
   // The shape under the pointer: the hit on the model, mapped back to the design.
   function pickShape(e) {
     const h = section.firstHit(rayFrom(e), partsGroup.children);
-    if (!h) return null;
+    return h && shapeAt(h);
+  }
+  function shapeAt(h, { cutters = true } = {}) {
     frame = printFrame();
     const [x, y, z] = frame.map([h.point.x, h.point.y, h.point.z - h.object.position.z]);
     const camDist = camera.position.distanceTo(h.point);
@@ -91,7 +98,7 @@ export function initEdit3d(viewport, sidePanel) {
     const shapes = appState.doc.shapes;
     for (let i = 0; i < shapes.length; i++) {
       const s = shapes[i];
-      if (!isShown(s) || isLocked(s)) continue;
+      if (!isShown(s) || isLocked(s) || (!cutters && isCutter(s))) continue;
       const [lo, hi] = solidSpan(s);
       const out = z < lo ? lo - z : z > hi ? z - hi : 0;
       if (out > tol + 0.05) continue;
@@ -970,7 +977,7 @@ export function initEdit3d(viewport, sidePanel) {
   }
   function syncButtons() {
     for (const b of document.querySelectorAll('[data-tool3d]')) b.classList.toggle('active', b.dataset.tool3d === appState.tool3d);
-    dom.style.cursor = /^(drop|measure|hole)$/.test(appState.tool3d) ? 'crosshair' : '';
+    dom.style.cursor = /^(drop|measure|hole|lay)$/.test(appState.tool3d) ? 'crosshair' : '';
   }
 
   window.addEventListener('keydown', (e) => {
@@ -981,7 +988,7 @@ export function initEdit3d(viewport, sidePanel) {
     if (tool) { e.preventDefault(); setTool(tool); return; }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (appState.tool3d === 'hole') setTool('select');
+      if (appState.tool3d === 'measure') { if (measure.clear()) setHint(measure.hint()); else setTool('select'); } else if (/^(hole|lay)$/.test(appState.tool3d)) setTool('select');
       else if (appState.tool3d === 'drop') setTool('move');
       else setSelection([]);
       return;
@@ -996,9 +1003,10 @@ export function initEdit3d(viewport, sidePanel) {
     if ('tool3d' in patch || 'mode' in patch) {
       measure.show(s.mode === 'view3d' && s.tool3d === 'measure');
       holes.show(s.mode === 'view3d' && s.tool3d === 'hole');
+      lay.show(s.mode === 'view3d' && s.tool3d === 'lay');
     }
     // What was measured may be somewhere else now.
-    if ('docVersion' in patch || 'exploded' in patch || 'section' in patch || patch.preview?.status === 'ready') measure.clear();
+    if ('docVersion' in patch || 'exploded' in patch || 'section' in patch || patch.preview?.status === 'ready') { measure.clear(); lay.clear(); }
     // Out of sight there is nothing to refresh; coming back to the 3D view is a mode change.
     if ('mode' in patch) refresh();
     else if (s.mode === 'view3d' && ('selection' in patch || 'docVersion' in patch || 'tool3d' in patch || 'exploded' in patch || 'soloLayerId' in patch)) refresh();

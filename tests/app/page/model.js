@@ -173,3 +173,11 @@ export const boxes = async () => {
   return Object.fromEntries(appState.doc.shapes.map((s) => { const b = solidBBox([s]); return [s.name, [b.minX, b.maxX, b.minY, b.maxY, ...solidSpan(s)].map((v) => Math.round(v * 100) / 100 + 0)]; }));
 };
 export const keyShape = (id) => setState({ keyId: id });
+export const lay = async (ids, normal) => (await import('/src/core/transform3d.js')).layOnFace(ids, normal);
+export const cuttersOf = async (ids) => (await import('/src/core/transform3d.js')).cuttersOf(ids);
+// The middle and whole turn of every drawn object.
+export const centers = async () => {
+  const { fullTurn, tiltData } = await import('/src/core/geometry.js');
+  const { appState } = await import('/src/core/appState.js');
+  return appState.doc.shapes.map((s) => { const td = tiltData(s); return { at: td ? [td.center[0], td.center[1], td.center[2] + td.dz] : [s.x, s.y, s.z + s.thickness / 2], turn: fullTurn(s) }; });
+};

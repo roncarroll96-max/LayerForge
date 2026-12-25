@@ -1115,8 +1115,10 @@ function buildModel(shapes, quality) {
       for (const { colorId, mesh } of meshes) outputs.push({ colorId, layerId: s.layerId ?? null, mesh });
       tiltedMeshes.push({ s, key, cut: cutters.length > 0, mesh: concatMeshes(meshes.map(({ mesh: m }) => (m.vertices ? { positions: m.vertices, triangles: m.triangles } : m))) });
       exact++;
+      // Places are rounded to a thousandth of a mm, so parts that only touch may seem to overlap.
+      const T = 0.005, inner = { minX: td.box.minX + T, maxX: td.box.maxX - T, minY: td.box.minY + T, maxY: td.box.maxY - T };
       const other = [...items.filter((o) => !o.cutter), ...tilted.filter((o) => o !== s && !isCutter(o)).map((o) => ({ s: o, colorId: o.colorId, box: o.tiltData.box, z0: o.tiltData.z0, z1: o.tiltData.z1 }))]
-        .find((o) => o.s !== s && o.colorId !== s.colorId && reach3d(o, td.box, td.z0, td.z1));
+        .find((o) => o.s !== s && o.colorId !== s.colorId && reach3d(o, inner, td.z0 + T, td.z1 - T));
       if (other) problems.push({ id: s.id, name: s.name, message: `may overlap ${other.s.name}: tilted shapes aren't trimmed against other colors, so the slicer decides the color where they meet` });
     } catch (err) {
       problems.push({ id: s.id, name: s.name, message: `could not be made solid tilted: ${err.message || 'its outline may cross itself'}` });
