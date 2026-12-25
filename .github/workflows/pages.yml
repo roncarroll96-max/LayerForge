@@ -1,4 +1,5 @@
-# Builds LayerForge and publishes it to GitHub Pages on every push to main.
+# Tests LayerForge, builds it and publishes it to GitHub Pages on every push to main. If a test
+# fails nothing is published, and the site stays as it was.
 name: Publish to GitHub Pages
 
 on:
@@ -25,6 +26,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

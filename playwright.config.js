@@ -6,7 +6,8 @@ const PORT = 5199; // not the app's own port, so the tests can run while you use
 export default defineConfig({
   testDir: 'tests/app',
   fullyParallel: false, // the tests in one file share a page where they can
-  workers: 3,
+  workers: process.env.CI ? 2 : 3,
+  retries: process.env.CI ? 1 : 0, // publishing waits for these: one hiccup shouldn't stop it
   timeout: 30_000,
   forbidOnly: !!process.env.CI,
   reporter: 'list',
