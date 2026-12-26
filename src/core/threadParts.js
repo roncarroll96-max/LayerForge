@@ -23,9 +23,11 @@ export const MAKE = {
   ...HOUSE,
 };
 
-const CHOICES = new Set(['size', 'screw', 'grip']), CAN_BE_0 = new Set(['room', 'corner']);
+// What a kind asks for, given what is chosen so far.
+export const fieldsFor = (kind, o) => MAKE[kind].fields.filter((f) => f !== 'bite' || o.lid === 'click');
+const CHOICES = new Set(['size', 'screw', 'grip', 'lid']), CAN_BE_0 = new Set(['room', 'corner']);
 export function makeProblem(kind, o) {
-  for (const f of MAKE[kind].fields) if (!CHOICES.has(f) && !CAN_BE_0.has(f) && !(o[f] > 0)) return 'Every size must be more than 0 mm';
+  for (const f of fieldsFor(kind, o)) if (!CHOICES.has(f) && !CAN_BE_0.has(f) && !(o[f] > 0)) return 'Every size must be more than 0 mm';
   if (MAKE[kind].fields.includes('room') && !(o.room >= 0)) return 'The extra room can\'t be less than 0 mm';
   if (MAKE[kind].fields.includes('corner') && !(o.corner >= 0)) return 'The corners can\'t be less than 0 mm';
   if (HOUSE[kind]) return houseProblem(kind, o);

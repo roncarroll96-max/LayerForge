@@ -94,6 +94,56 @@ test('boxes, with rooms, and lids that fit', async ({ model }) => {
   expect(await model.makeProblem('box', { ...base, corner: -1 })).toContain('corners');
 });
 
+test('lids that click: seated they fit freely, lifted a little they hold', async ({ model }) => {
+  const base = { long: 80, wide: 50, deep: 30, wall: 2, corner: 5, cols: 1, rows: 1, lid: 'click', bite: 0.4, room: 0.15 };
+  for (const more of [{}, { cols: 3, rows: 2 }, { long: 40, wide: 70, corner: 0, bite: 0.6, room: 0.25 }, { long: 30, wide: 24, deep: 10, wall: 1.6, corner: 3, bite: 0.3 }]) {
+    const o = { ...base, ...more }, { long: l, wide: w, deep, wall: t, corner, bite, room } = o;
+    expect(await model.makeProblem('box', o)).toBe('');
+    const made = async (lid) => {
+      await model.open([]); await model.addThreaded('box', { ...o, lid });
+      const all = await model.shapesNow(), v = [];
+      for (const quality of ['preview', 'export']) v.push(whole(await model.build(quality)).volume);
+      return { all, v };
+    };
+    const push = await made('push'), snap = await made('click'), { all } = snap;
+    // What it adds: two ridges and a tab, less two grooves. (Tilted parts keep their half inside the rim: the slicer joins them.)
+    const along = l + 2 * t > w + 2 * t, L = 0.6 * (Math.max(l, w) - 2 * Math.max(0, corner - t)), g = bite + room + room * Math.SQRT2;
+    const extra = 4 * L * (bite + room) ** 2 - 2 * (L + 1) * (g - room) ** 2 + (4 * Math.min(20, L) - ((4 - PI) / 2) * 4) * t;
+    for (const i of [0, 1]) expect(Math.abs(snap.v[i] - push.v[i] - extra)).toBeLessThan(3);
+    // Put the lid on, and look where the two are in each other's way.
+    const lip = Math.min(4, deep * 0.4), box = all.find((s) => s.name === 'Box'), plate = all.find((s) => s.name === 'Lid'), pts = [];
+    for (const s of [1, -1]) for (let i = 0; i <= 2; i++) for (let a = 0; a < 45; a++) for (let k = 0; k < 40; k++) {
+      const u = -L / 2 + (i / 2) * L * 0.98 + 0.01, v = s * ((along ? w : l) / 2 - 1 + a * 0.05 + 0.007), z = deep + t - lip + (k / 40) * lip + 0.011;
+      pts.push(along ? [u, v, z] : [v, u, z]);
+    }
+    const alone = async (g0, move) => { await model.open(all.filter((s) => s.groupId === g0.groupId).map((s) => ({ ...s, x: s.x - g0.x, y: s.y - g0.y, groupId: null, layer: 0, lift: s.z }))); await move?.(); };
+    await alone(box);
+    const inBox = await model.solidAt(pts), ids = all.filter((s) => s.groupId === plate.groupId).map((s) => s.id);
+    await alone(plate, async () => {
+      await model.arrange('mirror3d', ids, 'z');
+      await model.transform('moveShapes3d', ids, { dz: deep + t - (await model.shapesNow()).find((s) => s.id === plate.id).z });
+    });
+    const hits = async () => { const inLid = await model.solidAt(pts); expect(inLid.some(Boolean)).toBe(true); return pts.filter((_, i) => inBox[i] && inLid[i]).length; };
+    expect(await hits()).toBe(0);
+    for (const up of [0.5, 0.5]) { // half a millimeter is held, and so is one
+      await model.transform('moveShapes3d', ids, { dz: up });
+      expect(await hits()).toBeGreaterThan(20);
+    }
+    // Once the ridge is past the top of the box, it is free.
+    await model.transform('moveShapes3d', ids, { dz: lip / 2 + bite + room + 0.02 - 1 });
+    expect(await hits()).toBe(0);
+  }
+  const says = (more) => model.makeProblem('box', { ...base, ...more });
+  expect(await says({ wall: 1.2 })).toContain('wall must be at least 1.5 mm');
+  expect(await says({ wall: 1.5 })).toBe('');
+  expect(await says({ deep: 5 })).toContain('at least 7 mm high');
+  expect(await says({ deep: 7 })).toBe('');
+  expect(await says({ bite: 2 })).toContain('less click');
+  expect(await says({ long: 20, wide: 15 })).toContain('at least 22 mm');
+  expect(await says({ bite: 0 })).toContain('more than 0');
+  expect(await says({ bite: 0, lid: 'push' })).toBe('');
+});
+
 test('the window keeps each part\'s own sizes; one undo; everything moves together', async ({ app }) => {
   await show3d(app);
   await inPage(app, 'open', []);
@@ -103,6 +153,11 @@ test('the window keeps each part\'s own sizes; one undo; everything moves togeth
   await dlg.getByLabel('Opening').fill('30');
   await dlg.getByLabel('Make').selectOption('box');
   await expect(dlg.getByLabel('Opening')).toBeHidden();
+  await expect(dlg.getByLabel(/^Click/)).toHaveValue('0.4');
+  await dlg.getByLabel(/^Lid/).selectOption('push');
+  await expect(dlg.getByLabel(/^Click/)).toBeHidden();
+  await dlg.getByLabel(/^Lid/).selectOption('click');
+  await expect(dlg.getByLabel(/^Click/)).toBeVisible();
   await dlg.getByLabel('Rooms across').fill('2');
   await dlg.getByLabel('Inside height').fill('');
   await expect(dlg.getByRole('button', { name: 'Add' })).toBeDisabled();
@@ -110,7 +165,7 @@ test('the window keeps each part\'s own sizes; one undo; everything moves togeth
   await dlg.getByRole('button', { name: 'Add' }).click();
   await expect(app.locator('body')).toContainText('Added Box and Lid');
   await builtIn3d(app);
-  expect(await inPage(app, 'shapesNow')).toHaveLength(7);
+  expect(await inPage(app, 'shapesNow')).toHaveLength(12);
   await start();
   await expect(dlg.getByLabel('Rooms across')).toHaveValue('2');
   await dlg.getByLabel('Make').selectOption('jar');

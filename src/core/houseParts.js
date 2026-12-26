@@ -8,12 +8,13 @@ import { turnedParts } from './sideHoles.js';
 const PAST = 0.1; // mm a hole sticks out of the faces it goes through
 const round = (v) => Math.round(v * 1000) / 1000;
 const up1 = (v) => Math.ceil(v * 10 - 1e-6) / 10;
+export const LIDS = { click: 'Clicks shut', push: 'Pushes on' };
 export const WOOD_SCREWS = ['M3', 'M4', 'M5', 'M6'];
 
 export const HOUSE = {
   hook: { label: 'Hook for a wall', fields: ['gap', 'plate', 'broad', 'thick', 'screw'], start: { gap: 20, plate: 50, broad: 15, thick: 5, screw: 'M4' } },
   bracket: { label: 'Shelf bracket', fields: ['legA', 'legB', 'broad', 'thick', 'screw'], start: { legA: 60, legB: 60, broad: 25, thick: 4, screw: 'M4' } },
-  box: { label: 'Box with a lid', fields: ['long', 'wide', 'deep', 'wall', 'corner', 'cols', 'rows', 'room'], start: { long: 80, wide: 50, deep: 30, wall: 2, corner: 5, cols: 1, rows: 1, room: 0.15 } },
+  box: { label: 'Box with a lid', fields: ['long', 'wide', 'deep', 'wall', 'corner', 'cols', 'rows', 'lid', 'bite', 'room'], start: { long: 80, wide: 50, deep: 30, wall: 2, corner: 5, cols: 1, rows: 1, lid: 'click', bite: 0.4, room: 0.15 } },
 };
 
 const screwHole = (o) => holeDefaults('countersink', o.screw);
@@ -43,7 +44,8 @@ export function houseProblem(kind, o) {
   if (o.deep < 5) return 'The inside must be at least 5 mm high';
   // (A room with less round corners than the box would come through its wall.)
   const most = round(Math.min(...roomSize(o)) / 2 + o.wall);
-  return o.corner > most ? `The corners can be at most ${most} mm round here` : '';
+  if (o.corner > most) return `The corners can be at most ${most} mm round here`;
+  return o.lid === 'click' ? clickProblem(o) : '';
 }
 
 export function houseParts(kind, o) {
@@ -96,11 +98,34 @@ function bracket(o) {
 }
 
 // ---------- box ----------
+const lipOf = (o) => round(Math.min(4, o.deep * 0.4));
+// A lid that clicks shut has a ridge along both long sides of its rim, and the box grooves for them. Both are
+// square bars on their edge, so they slope at 45° and print without support. bite: how far the ridge
+// reaches past the inside of the wall, which has to bend that much to let it by.
+function click(o) {
+  const ridge = o.bite + o.room; // half as high as the ridge, and how far it sticks out of the rim
+  return { ridge, groove: ridge + o.room * Math.SQRT2, straight: Math.max(o.long, o.wide) - 2 * Math.max(0, o.corner - o.wall) };
+}
+function clickProblem(o) {
+  const { groove, straight } = click(o), lip = 2 * (groove + 0.6);
+  if (lip > 4) return 'The ridge gets too big: use less click or less extra room';
+  if (lipOf(o) < lip) return `For a lid that clicks, the inside must be at least ${Math.ceil(lip / 0.4 - 1e-6)} mm high`;
+  const wall = up1(groove - o.room + 0.8);
+  if (o.wall < wall) return `For a lid that clicks, the wall must be at least ${wall} mm`;
+  // Bending a wall stretches it by about 12 × thickness × bend / length²; plastic takes 2% well. (The rim gives too.)
+  const least = Math.ceil(Math.max(15, Math.sqrt(600 * o.wall * o.bite)));
+  return straight < least ? `For a lid that clicks, the longest side needs at least ${least} mm between its round corners, to be able to bend` : '';
+}
+// A square bar on its edge along a side: v from the middle, its middle at height z, h to its edges.
+const bar = (name, along, length, v, z, h, more = {}) => {
+  const s = h * Math.SQRT2;
+  return { type: 'rect', params: {}, name, ...(along ? { x: 0, y: v, width: length, height: s, tilt: { x: 45, y: 0 } } : { x: v, y: 0, width: s, height: length, tilt: { x: 0, y: 45 } }), z: z - h, thickness: s, ...more };
+};
 const roomSize = ({ long, wide, cols, rows, wall }) => [(long - (cols - 1) * wall) / cols, (wide - (rows - 1) * wall) / rows];
 function box(o) {
   const { long, wide, deep, wall, corner, cols, rows, room } = o, W = long + 2 * wall, D = wide + 2 * wall, H = deep + wall;
   const rect = (name, w, d, r, z, thickness, more = {}) => ({ type: 'rect', x: 0, y: 0, width: w, height: d, params: r > 0 ? { cornerRadius: Math.min(r, w / 2, d / 2) } : {}, name, z, thickness, ...more });
-  const cut = { cut: true }, inner = Math.max(0, corner - wall), lip = round(Math.min(4, deep * 0.4)), body = [rect('Box', W, D, corner, 0, H)];
+  const cut = { cut: true }, inner = Math.max(0, corner - wall), lip = lipOf(o), body = [rect('Box', W, D, corner, 0, H)];
   if (cols * rows === 1) body.push(rect('Inside', long, wide, inner, wall, deep + PAST, cut));
   else {
     // The walls between the rooms stop under the lid's rim.
@@ -117,7 +142,19 @@ function box(o) {
   const rw = long - 2 * room, rd = wide - 2 * room, rim = Math.max(1.2, wall), lid = [rect('Lid', W, D, corner, 0, wall), rect('Rim', rw, rd, Math.max(0, inner - room), wall, lip)];
   if (Math.min(rw, rd) - 2 * rim > 2) lid.push(rect('Hollow', rw - 2 * rim, rd - 2 * rim, Math.max(0, inner - room - rim), wall, lip + PAST, cut));
   // Next to each other the short way, to fit on the plate.
-  const side = W <= D, off = (side ? W : D) / 2 + 3;
+  const side = W <= D;
+  if (o.lid === 'click') {
+    const { ridge, groove, straight } = click(o), along = !side, length = round(straight * 0.6), v = (along ? wide : long) / 2 - room;
+    for (const s of [1, -1]) {
+      body.push(bar('Groove', along, length + 1, s * v, H - lip / 2, groove, cut));
+      lid.push(bar('Ridge', along, length, s * v, wall + lip / 2, ridge));
+    }
+    // Something to open it with, at the side away from the box.
+    const wideTab = Math.min(20, length), edge = (along ? D : W) / 2, reach = 4;
+    const tab = rect('Tab', along ? wideTab : 2 * reach, along ? 2 * reach : wideTab, 2, 0, wall);
+    lid.push({ ...tab, [along ? 'y' : 'x']: along ? -edge : edge });
+  }
+  const off = (side ? W : D) / 2 + 3;
   const at = (parts, v) => parts.map((p) => (side ? { ...p, x: p.x + v } : { ...p, y: p.y + v }));
   return [{ name: 'Box', x: 0, parts: at(body, side ? -off : off) }, { name: 'Lid', x: 0, parts: at(lid, side ? off : -off) }];
 }

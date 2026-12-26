@@ -1,7 +1,7 @@
 // The Ready-made… window: asks for sizes, then core/threadParts.js adds the parts.
-import { MAKE, addThreaded, makeProblem } from '../core/threadParts.js';
+import { MAKE, addThreaded, fieldsFor, makeProblem } from '../core/threadParts.js';
 import { GRIP_KINDS } from '../core/grips.js';
-import { HOUSE, WOOD_SCREWS } from '../core/houseParts.js';
+import { HOUSE, LIDS, WOOD_SCREWS } from '../core/houseParts.js';
 import { METRIC, usualRoom } from '../core/threads.js';
 import { setStatus } from './shell.js';
 
@@ -15,7 +15,7 @@ const HINTS = {
   jar: 'A round jar and its lid, next to each other. Not guaranteed to be watertight.',
   hook: 'Printed on its side, which makes it strong. Test it before you hang anything heavy on it.',
   bracket: 'Printed on its side, which makes it strong. Test it with the load before you rely on it.',
-  box: 'The lid pushes on and holds by its rim. Rooms: walls inside, 1 × 1 for none.',
+  box: 'Rooms: walls inside, 1 × 1 for none. A lid that clicks has ridges that snap into the box, and a tab to open it.',
   knob: 'To screw onto a bolt. The threaded hole doesn\'t go all the way through.',
 };
 const el = (tag, props = {}, ...children) => {
@@ -55,6 +55,8 @@ export function openThreaded() {
     corner: ['Round corners', 'The radius outside; 0 for sharp corners', number('1'), 'mm'],
     cols: ['Rooms across', 'Left to right', number('1', '1')],
     rows: ['Rooms deep', 'Front to back', number('1', '1')],
+    lid: ['Lid', 'How the lid stays on', select(Object.entries(LIDS))],
+    bite: ['Click', 'How far the ridges reach into the walls. More holds tighter, less opens easier', number('0.1'), 'mm'],
     room: ['Extra room', 'The gap between the two parts, on every side. More if it is too tight, less if it is loose', number('0.05'), 'mm'],
     grip: ['Grip', 'Around the lid or knob, so it is easy to turn', select([['none', 'None (smooth)'], ...Object.entries(GRIP_KINDS)])],
   };
@@ -70,7 +72,8 @@ export function openThreaded() {
 
   const settings = () => Object.fromEntries(MAKE[kind.value].fields.map((k) => { const { type, value } = inputs[k]; return [k, type !== 'number' ? value : value.trim() === '' ? NaN : Number(value)]; }));
   const update = () => {
-    for (const [k, row] of Object.entries(rows)) row.style.display = MAKE[kind.value].fields.includes(k) ? '' : 'none';
+    const asked = fieldsFor(kind.value, settings());
+    for (const [k, row] of Object.entries(rows)) row.style.display = asked.includes(k) ? '' : 'none';
     hint.textContent = HINTS[kind.value];
     note.textContent = makeProblem(kind.value, settings());
     ok.disabled = !!note.textContent;
