@@ -62,7 +62,8 @@ export function initPull(viewport, { rayFrom, frame, onText, again }) {
     // Whole steps of the size, where it has one.
     d = size === null ? Math.round(d / step) * step : (Math.round((size + d * per) / step) * step - size) / per;
     if (!drag.started) { beginGesture(); drag.started = true; setSelection([drag.face.id]); }
-    const went = pushPull(drag.face, d);
+    // An imported model changes when the face is let go of; until then only the face is seen moving.
+    const went = pushPull(drag.face, d, { ask: drag.face.kind === 'mesh' });
     tint.slide(drag.n.clone().multiplyScalar(went - drag.d));
     drag.d = went;
     onText(`${says(drag.face, went)} · Shift: whole mm`);
@@ -75,6 +76,7 @@ export function initPull(viewport, { rayFrom, frame, onText, again }) {
     drag = null;
     dom.style.cursor = 'crosshair';
     if (started) {
+      if (face.kind === 'mesh') { typing = true; pushPull(face, d); typing = false; }
       endGesture();
       onText(hint(), `${says(face, d)} · Ctrl+Z undoes it`);
       refind();
@@ -91,7 +93,7 @@ export function initPull(viewport, { rayFrom, frame, onText, again }) {
     again();
   }
   const hint = () => 'Drag a face in or out, or click it to type its size · Shift: whole mm · Esc leaves';
-  function refind() { if (face) face = sameFace({ ...face, index: face.next ?? face.index }); }
+  function refind() { if (face) face = sameFace(face.kind === 'mesh' ? { ...face, point: face.next ?? face.point } : { ...face, index: face.next ?? face.index }); }
 
   function show(v) {
     on = v;
@@ -114,6 +116,7 @@ export function initPull(viewport, { rayFrom, frame, onText, again }) {
     sectionHead('Push/Pull');
     if (!face) { note('Drag a face in or out: flat tops, undersides and sides, round sides, and the insides of holes. Or click one to type its size here.'); return; }
     note(face.name);
+    if (face.outOnly) note('Its sides slope, so it can only be pulled out.');
     const by = (d) => {
       if (!Number.isFinite(d) || Math.abs(d) < 1e-6) return;
       const f = face;
@@ -125,7 +128,7 @@ export function initPull(viewport, { rayFrom, frame, onText, again }) {
       onText(hint(), `${says(f, went)} · Ctrl+Z undoes it`);
       again();
     };
-    if (face.label) panel.append(numRow(face.label, 'Its size: the opposite side stays where it is', face.size, 'mm', (v) => by((v - face.size) / face.per), { step: '0.5' }));
+    if (face.label) panel.append(numRow(face.label, face.kind === 'mesh' ? 'From this face to the far side of the model, which stays where it is' : 'Its size: the opposite side stays where it is', face.size, 'mm', (v) => by((v - face.size) / face.per), { step: '0.5' }));
     panel.append(numRow('Move by', 'How far to move this face: more than 0 is out, less than 0 is in', 0, 'mm', by, { step: '0.5', min: '' }));
   }
   return {

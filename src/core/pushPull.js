@@ -1,5 +1,6 @@
 // Push/Pull: moves one flat or round face of an object in or out, and the rest of it stays where it
 // is. What changes is the shape's own size, thickness or points, so it can still be edited as before.
+// (Of an imported model, its triangles: see meshPull.js.)
 //
 // Worked out in the shape's own coordinates: around its middle, before its spin and tilt.
 import { appState } from './appState.js';
@@ -10,6 +11,9 @@ import {
 } from './geometry.js';
 import { localContours } from './pathNodes.js';
 import { isLocked, isShown, layerById } from './layers.js';
+import { meshFace, moveFace, onMoving, prepareMesh, rangeOf } from './meshPull.js';
+import { getMesh } from './meshStore.js';
+import { meshShapeFromTriangles } from '../io/meshShapes.js';
 import { capture } from './together.js';
 import { middleOf } from './transform3d.js';
 
@@ -29,12 +33,33 @@ export function faceAt(point, normal) {
   for (const s of order) {
     if (!near(s)) continue;
     const cutter = isCutter(s);
-    const found = s.type === 'mesh' ? { why: 'Imported models can\'t be pushed or pulled yet: use Scale, or cut them' }
+    const found = s.type === 'mesh' ? modelFace(s, point, normal)
       : ownFace(s, point, cutter ? normal.map((v) => -v) : normal);
     if (found && !found.why) return describe({ id: s.id, cutter, ...found }, s);
     if (found?.why && !cutter) why ??= found.why;
   }
   return why ? { why } : list.some(near) ? { why: 'This face can\'t be pushed or pulled: slopes, balls and rounded edges have no size of their own' } : null;
+}
+
+// An imported model's triangles in mm around its middle, before its spin. The last few are kept.
+const ready = new Map();
+const scaleOf = (s) => { const { w, h, d } = s.params.natural; return [s.width / w, s.height / h, s.thickness / d]; };
+function meshOf(s) {
+  const key = [s.params.meshId, s.width, s.height, s.thickness].join('|');
+  let m = ready.get(key);
+  if (!m) {
+    const mesh = getMesh(s.params.meshId), k = scaleOf(s);
+    if (!mesh) return null;
+    m = prepareMesh(Float64Array.from(mesh.positions, (v, i) => v * k[i % 3] - (i % 3 === 2 ? s.thickness / 2 : 0)), mesh.triangles);
+    if (ready.size >= 4) ready.delete(ready.keys().next().value);
+    ready.set(key, m);
+  }
+  return m;
+}
+function modelFace(s, point, normal) {
+  const m = meshOf(s), R = fullTurn(s), mid = middleOf(s);
+  const face = m && meshFace(m, turnBack(R, point.map((v, i) => v - mid[i])), turnBack(R, normal));
+  return !face || face.why ? face : { kind: 'mesh', mesh: m, face, point, normal, outOnly: !face.stretch };
 }
 
 function ownFace(s, point, normal) {
@@ -92,9 +117,9 @@ function ownFace(s, point, normal) {
   return curved ? { why: 'Curved sides can\'t be pulled: use a flat side, or edit the points in 2D' } : null;
 }
 
-const LABELS = { top: 'Thickness', bottom: 'Thickness', width: 'Width', depth: 'Depth', grow: 'Diameter', wallOut: 'Wall width', wallIn: 'Wall width' };
+const LABELS = { top: 'Thickness', bottom: 'Thickness', width: 'Width', depth: 'Depth', grow: 'Diameter', wallOut: 'Wall width', wallIn: 'Wall width', mesh: 'Length' };
 function describe(face, s) {
-  const size = { top: s.thickness, bottom: s.thickness, width: s.width, depth: s.height, wallOut: s.sweep?.width, wallIn: s.sweep?.width }[face.kind]
+  const size = { top: s.thickness, bottom: s.thickness, width: s.width, depth: s.height, wallOut: s.sweep?.width, wallIn: s.sweep?.width, mesh: face.face?.length }[face.kind]
     ?? (face.kind === 'grow' && s.type === 'ellipse' && Math.abs(s.width - s.height) < 1e-3 ? s.width : null);
   return {
     ...face, name: s.name, label: size === null ? null : LABELS[face.kind], size, per: (face.kind === 'grow' ? 2 : 1) * (face.cutter ? -1 : 1),
@@ -108,6 +133,10 @@ function describe(face, s) {
 export function sameFace(face) {
   const s = appState.doc.shapes.find((o) => o.id === face.id);
   if (!s) return null;
+  if (face.kind === 'mesh') {
+    const found = s.type === 'mesh' ? modelFace(s, face.point, face.normal) : null;
+    return found && !found.why ? describe({ id: s.id, cutter: false, ...found }, s) : null;
+  }
   const { start: _s, base: _b, before: _f, lifts: _o, name: _n, label: _l, size: _z, per: _p, ...keep } = face;
   const from = face.kind === 'grow' ? { from: (face.from * s.width) / face.start.width } : {};
   return describe({ ...keep, ...from }, s);
@@ -128,14 +157,36 @@ export function sideMiddle(face) {
 }
 
 // Moves the face `by` mm out of the material (less than 0: into it), from where it was when the
-// face was found, so a drag can call this over and over. Returns how far it really went.
-export function pushPull(face, by) {
+// face was found, so a drag can call this over and over. Returns how far it really went. ask: true only
+// asks how far that would be (moving a face of a big imported model takes a moment).
+export function pushPull(face, by, { ask = false } = {}) {
   const s0 = face.start;
   // A cutter's face looks the other way: pulling it out makes the hole smaller.
   let d = face.cutter ? -by : by;
   const patch = {}, shift = [0, 0, 0];
-  let index = face.index;
-  if (face.kind === 'top' || face.kind === 'bottom') {
+  let index = face.index, pulled = null;
+  if (face.kind === 'mesh') {
+    const R = fullTurn(s0), mid = middleOf(s0), { mesh: m, face: f } = face, [least, most] = rangeOf(m, f), nz = face.normal[2];
+    d = Math.min(most, Math.max(least, d));
+    if (d > 0 && nz < -1e-6 && !appState.doc.faceDown) {
+      // Not through the plate.
+      for (const t of f.moving) for (let k = 0; k < 3; k++) {
+        const v = m.T[t * 3 + k] * 3, z = mid[2] + R[2][0] * m.P[v] + R[2][1] * m.P[v + 1] + R[2][2] * m.P[v + 2];
+        d = Math.min(d, Math.max(0, z / -nz));
+      }
+    }
+    if (ask || Math.abs(d) < 1e-6) return d;
+    const k = scaleOf(s0), out = moveFace(m, f, d);
+    const made = meshShapeFromTriangles(out.positions.map((v, i) => v / k[i % 3]), out.triangles, { name: s0.name, colorId: s0.colorId });
+    if (!made) return 0;
+    const at = [made.x * k[0], made.y * k[1], (made.z + made.thickness / 2) * k[2]];
+    shift.splice(0, 3, ...at);
+    Object.assign(patch, { width: made.width * k[0], height: made.height * k[1], thickness: made.thickness * k[2], params: { ...s0.params, ...made.params } });
+    patch.ownThickness = patch.thickness;
+    face.next = face.point.map((v, i) => v + face.normal[i] * d);
+    // For the holes and text on it: those on this face go along, the rest stay (together.js).
+    pulled = { by: f.n.map((v) => v * d), n: f.n, on: (q) => onMoving(m, f, q) };
+  } else if (face.kind === 'top' || face.kind === 'bottom') {
     d = Math.max(d, MIN - s0.thickness);
     // Never through the plate. (Face-down, the underside is the one that is free.)
     if (face.kind === 'bottom' && !appState.doc.faceDown && !face.cutter && !tiltOf(s0)) d = Math.min(d, s0.z);
@@ -173,12 +224,13 @@ export function pushPull(face, by) {
     s.x = round(s.x + to[0] - now[0]); s.y = round(s.y + to[1] - now[1]);
     s.width = round(s.width); s.height = round(s.height);
     s.lift = round(s.z + to[2] - now[2] - face.base);
+    if (pulled) s.pulled = pulled;
     if (!doc.faceDown || face.cutter) return;
     // Nothing can start below 0, so the whole design moves up instead: its top is on the plate.
     const up = Math.max(0, -(s.lift + face.base));
     for (const o of doc.shapes) o.lift = round((o === s ? s.lift : face.lifts.get(o.id) ?? o.lift ?? 0) + up);
   }, { before: face.before });
-  face.next = index;
+  if (face.kind !== 'mesh') face.next = index;
   return face.cutter ? -d : d;
 }
 

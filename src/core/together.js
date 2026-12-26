@@ -89,7 +89,7 @@ export function follow(doc, before) {
   const rise = new Map();
   for (const s of doc.shapes) visit(s);
   for (const [id, up] of rise) for (const s of [byId.get(id), ...followersOf([id], doc)]) s.lift += up;
-  for (const s of doc.shapes) delete s.turnedBy;
+  for (const s of doc.shapes) { delete s.turnedBy; delete s.pulled; }
   return moved;
 }
 
@@ -104,6 +104,15 @@ function wayOf(h0, h1) {
   if (h1.turnedBy) {
     const { m, at } = h1.turnedBy;
     return { R0, m0, m1: at, R1: matMul(m, R0), T: m, shift: () => ({ by: [0, 0, 0] }) };
+  }
+  if (h1.pulled) {
+    // One face of an imported model moved (pushPull.js): what is on it goes along, all else stays where it is.
+    const { by, n, on } = h1.pulled, m1 = middleOf(h1), stay = matMulVec(turned(R0), sub(m0, m1)), H = sizeOf(h0);
+    const shift = (q, out) => {
+      if (dot(out, n) > 0.99 && on(q)) return { by: add(stay, by), hit: true, wider: 0 };
+      return { by: stay, hit: out.some((v, k) => Math.abs(v) > 0.99 && Math.sign(v) * q[k] >= H[k] - EPS), wider: 0 };
+    };
+    return { R0, m0, m1, R1: R0, T: matMul(R0, turned(R0)), shift };
   }
   const R1 = fullTurn(h1), m1 = middleOf(h1), T = matMul(R1, turned(R0)), still = isStill(T);
   const H0 = sizeOf(h0), H1 = sizeOf(h1), grew = H0.map((v, k) => (Math.abs(H1[k] - v) < 1e-6 ? 0 : H1[k] - v));

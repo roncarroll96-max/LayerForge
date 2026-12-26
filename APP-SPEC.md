@@ -90,7 +90,8 @@ face-down printing and an exploded 3D view.
   shape scales along its own sides; thickness grows up from the layer.
 - **Drop on (D):** click an object to rest the selection on it, keeping its place across the plate.
 - **Push/Pull (P):** drag a face in or out, or click it and type; the opposite side stays put. Flat tops,
-  undersides and sides, round sides, tube walls and the insides of holes. Not slopes or imported models.
+  undersides and sides, round sides, tube walls and the insides of holes. Not slopes. Imported models: flat faces;
+  straight sides stretch, rounded or beveled edges go along (core/meshPull.js), and the model changes on letting go.
 - **Lay on face (F):** click a flat face and the object (its group, or everything selected with it)
   turns to lie on the build plate, as one solid thing, holes included.
 - **Hole (H):** ready-made holes (plain, screw, sunk socket head, countersunk, nut pocket, magnet,
