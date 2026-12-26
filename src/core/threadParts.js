@@ -1,7 +1,8 @@
-// Ready-made threaded parts: bolts, nuts, rods, knobs, and a jar with a screw lid. They are groups of ordinary
+// Ready-made parts: bolts, nuts, rods, knobs, a jar with a screw lid, and those of houseParts.js. They are groups of ordinary
 // shapes with threads (see threads.js).
 import { appState } from './appState.js';
 import { addGroupOf, beginGesture, endGesture, setSelection } from './document.js';
+import { HOUSE, houseParts, houseProblem } from './houseParts.js';
 import { gripFor } from './grips.js';
 import { activeLayer } from './layers.js';
 import { METRIC, PROFILE, nominal, threadProblem, usualPitch } from './threads.js';
@@ -13,17 +14,21 @@ const gripped = (across, kind) => ({ params: kind && kind !== 'none' ? { grip: g
 const PAST = 0.1; // mm a hole sticks out of the faces it goes through
 
 export const MAKE = {
-  bolt: { label: 'Bolt', fields: ['size', 'length'] },
-  nut: { label: 'Nut', fields: ['size', 'room'] },
-  pair: { label: 'Bolt and nut', fields: ['size', 'length', 'room'] },
-  rod: { label: 'Threaded rod', fields: ['size', 'length'] },
-  jar: { label: 'Jar with a screw lid', fields: ['inside', 'height', 'wall', 'room', 'grip'] },
-  knob: { label: 'Knob for a bolt', fields: ['size', 'across', 'room', 'grip'] },
+  bolt: { label: 'Bolt', fields: ['size', 'length'], start: { size: 'M8', length: 25 } },
+  nut: { label: 'Nut', fields: ['size', 'room'], start: { size: 'M8', room: 0.2 } },
+  pair: { label: 'Bolt and nut', fields: ['size', 'length', 'room'], start: { size: 'M8', length: 25, room: 0.2 } },
+  rod: { label: 'Threaded rod', fields: ['size', 'length'], start: { size: 'M8', length: 50 } },
+  jar: { label: 'Jar with a screw lid', fields: ['inside', 'height', 'wall', 'room', 'grip'], start: { inside: 40, height: 50, wall: 2, room: 0.2, grip: 'ridges' } },
+  knob: { label: 'Knob for a bolt', fields: ['size', 'across', 'room', 'grip'], start: { size: 'M8', across: 30, room: 0.2, grip: 'ridges' } },
+  ...HOUSE,
 };
 
+const CHOICES = new Set(['size', 'screw', 'grip']), CAN_BE_0 = new Set(['room', 'corner']);
 export function makeProblem(kind, o) {
-  for (const f of MAKE[kind].fields) if (f !== 'size' && f !== 'room' && f !== 'grip' && !(o[f] > 0)) return 'Every size must be more than 0 mm';
+  for (const f of MAKE[kind].fields) if (!CHOICES.has(f) && !CAN_BE_0.has(f) && !(o[f] > 0)) return 'Every size must be more than 0 mm';
   if (MAKE[kind].fields.includes('room') && !(o.room >= 0)) return 'The extra room can\'t be less than 0 mm';
+  if (MAKE[kind].fields.includes('corner') && !(o.corner >= 0)) return 'The corners can\'t be less than 0 mm';
+  if (HOUSE[kind]) return houseProblem(kind, o);
   if (kind === 'knob') {
     const least = Math.ceil((nominal(o.size) + 2 * o.room + 4) / (o.grip === 'none' ? 1 : 0.8));
     return o.across < least ? `The knob must be at least ${least} mm wide for ${o.size}` : threadProblem({ style: 'metric', pitch: METRIC[o.size][0], room: o.room }, nominal(o.size), nominal(o.size) * 1.25);
@@ -43,6 +48,7 @@ function jarSizes({ inside, wall, room }) {
 
 // The parts as groups: [{ name, x, parts: [{ …shape, z, thickness }] }], standing on the plate.
 export function makeParts(kind, o) {
+  if (HOUSE[kind]) return houseParts(kind, o);
   if (kind === 'jar') {
     const { pitch, thread, neck, outside } = jarSizes(o), t = { style: 'jar', pitch, room: o.room };
     const lid = neck + 0.5, x = outside / 2 + 3; // the lid is a little deeper, so it closes on the shoulder
@@ -90,7 +96,7 @@ export function addThreaded(kind, o) {
   try {
     for (const { name, x, parts } of groups) {
       made.push(...addGroupOf(name, parts.map(({ z, thickness, ...p }) => ({
-        ...p, x: round(x), y: 0, thickness: round(thickness), ownThickness: round(thickness), layerId: L.id, lift: round(z - (L.base || 0)), // (a new project has no heights yet)
+        ...p, x: round(x + (p.x || 0)), y: round(p.y || 0), thickness: round(thickness), ownThickness: round(thickness), layerId: L.id, lift: round(z - (L.base || 0)), // (a new project has no heights yet)
       }))));
     }
   } finally { endGesture(); }

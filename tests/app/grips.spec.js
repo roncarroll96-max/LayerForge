@@ -124,7 +124,7 @@ test('with the panel: put it on, change it, warnings, undo, take it off', async 
   await app.keyboard.press('Control+z');
   expect((await grip()).kind).toBe('dents');
   // The window for ready-made parts.
-  await app.getByRole('button', { name: 'Bolt, jar…' }).click();
+  await app.getByRole('button', { name: 'Ready-made…' }).click();
   await app.getByLabel('Make').selectOption('knob');
   await app.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(app.locator('body')).toContainText('Added M8 knob');

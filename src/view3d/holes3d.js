@@ -138,7 +138,7 @@ export function initHoles(viewport, { rayFrom, frame, onText }) {
     if (problem) note(problem, true);
     else {
       note('Click any face to cut it straight in: tops, sides, slopes or round sides. It goes along with the object. A hole is made of cutters: use Select (Q) to move, repeat or delete it.');
-      if (kind === 'thread') note(hole.pitch < FINE ? 'A thread this fine seldom prints well: a heat-set insert holds better.' : 'For a printed bolt (Add: Bolt, jar…) or a bought one. Print the hole standing up.');
+      if (kind === 'thread') note(hole.pitch < FINE ? 'A thread this fine seldom prints well: a heat-set insert holds better.' : 'For a printed bolt (Add: Ready-made…) or a bought one. Print the hole standing up.');
       if (kind === 'insert') note('Inserts differ between makers: check the hole size yours asks for.');
     }
   }

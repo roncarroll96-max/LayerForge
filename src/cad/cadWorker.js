@@ -17,7 +17,7 @@ import { meshFrom, placedThread, threadSolid } from './thread.js';
 import { faceTextSolid } from './faceText.js';
 import { splitMeshes } from './split.js';
 import { findFloating, meshSlabs } from './floating.js';
-import { ShapeUtils, Vector2 } from 'three';
+import { capFaces } from './caps.js';
 
 const log = (...a) => console.info('[LayerForge] cadWorker:', ...a);
 const EPS = 1e-4;
@@ -343,8 +343,7 @@ function prismPlan(pieces) {
       }
     }
     // caps: triangulate once, map triangle corners back to ring vertices
-    const faces = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y))));
-    for (const f of faces) {
+    for (const f of capFaces(outer, holes)) {
       const [a, b, c] = f.map((k) => corners[k]);
       tris.push(a[0] + a[1], b[0] + b[1], c[0] + c[1]);
       tris.push(a[0], c[0], b[0]);

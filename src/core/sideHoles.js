@@ -69,6 +69,16 @@ export function turnInto(n) {
   return [0, 1, 2].map((k) => [u[k], v[k], n[k]]);
 }
 
+// The cutters of a hole (see holeParts) turned to go into a face: z is where each one's lowest point is.
+export function turnedParts(kind, h, { point, normal, deep, over }) {
+  const m = turnInto(normal), { spin, x, y } = turnAngles(m);
+  return holeParts(kind, h, { x: 0, y: 0, z: 0, down: true, deep, over }).map(({ z, thickness, ...p }) => {
+    const c = matMulVec(m, [0, 0, z + thickness / 2]).map((v, i) => v + point[i]);
+    const s = { ...p, x: c[0], y: c[1], z: 0, thickness: round(thickness), rotation: spin, tilt: { x, y } };
+    return { ...s, x: round(c[0]), y: round(c[1]), z: c[2] - middleOf(s)[2] };
+  });
+}
+
 // Cuts it, as one undo step. room: mm of material behind the face at the middle; far: the most of it
 // anywhere under the hole; over: how far the material around the middle stands above it.
 export function placeSideHole(kind, size, h, { point, normal, room, far = room, over = 0, layerId, host }) {
@@ -76,14 +86,10 @@ export function placeSideHole(kind, size, h, { point, normal, room, far = room, 
   if (problem) return { ok: false, text: problem };
   const through = h.depth === null || h.depth >= room - 1e-6;
   const deep = through ? far + PAST : h.depth;
-  const m = turnInto(normal), { spin, x, y } = turnAngles(m);
   const own = layerById(layerId), L = own && !own.inlay ? own : appState.doc.layers[0];
   const name = holeName(kind, size);
-  addGroupOf(name, holeParts(kind, h, { x: 0, y: 0, z: 0, down: true, deep, over: over + PAST }).map(({ z, thickness, ...p }) => {
-    const c = matMulVec(m, [0, 0, z + thickness / 2]).map((v, i) => v + point[i]);
-    const s = { ...p, x: c[0], y: c[1], z: 0, thickness: round(thickness), rotation: spin, tilt: { x, y } };
-    const lift = round(c[2] - middleOf(s)[2] - L.base);
-    return { ...s, x: round(c[0]), y: round(c[1]), z: undefined, ownThickness: s.thickness, layerId: L.id, lift, ...(host ? { on: host } : {}) };
-  }));
+  addGroupOf(name, turnedParts(kind, h, { point, normal, deep, over: over + PAST }).map((p) => ({
+    ...p, z: undefined, ownThickness: p.thickness, layerId: L.id, lift: round(p.z - L.base), ...(host ? { on: host } : {}),
+  })));
   return { ok: true, text: `${name} straight into the face: ${through ? 'all the way through' : `${round(deep)} mm deep`} · Ctrl+Z undoes it` };
 }

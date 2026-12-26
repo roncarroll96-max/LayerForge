@@ -99,13 +99,15 @@ face-down printing and an exploded 3D view.
 - **Text (T):** text on any face: raised, cut in, or level with it in its own color. It bends around round
   sides, cones and the insides of tubes, stays editable, and takes its place out of other colors. Not on balls or ovals.
 - **Grip:** ridges or finger dents around any circle or oval (3D panel: how many, how deep); the width stays the
-  outside. **Bolt, jar…** can put one on a jar's lid, and makes a knob for a bolt. No side text on a grip.
+  outside. **Ready-made…** can put one on a jar's lid, and makes a knob for a bolt. No side text on a grip.
+- **Ready-made…** also makes wall hooks and shelf brackets (countersunk screw holes, printed on their side for
+  strength) and boxes with a push-on lid, with rooms if wanted. They are groups of ordinary shapes.
 - **Going along:** a hole or text made with these tools stays on the object it was put on: moving, turning,
   tilting, mirroring, copying, hiding, deleting or resizing the object takes it along, in 2D too. **Let go of…**
   in the 3D panel ends that, **Keep on…** starts it for a loose cutter. Resized cones and balls only keep what
   is on their flat faces in place.
 - **Threads:** any plain circle can carry a screw thread (3D panel; metric or a coarse jar thread, with its own
-  pitch); on a cutter it makes a threaded hole, with extra room so printed parts turn. **Bolt, jar…** in the
+  pitch); on a cutter it makes a threaded hole, with extra room so printed parts turn. **Ready-made…** in the
   Add bar makes bolts, nuts, rods (M5 to M24) and a jar with a screw lid. Hole (H) has a printed-thread kind.
   Threads aren't trimmed against other colors.
 - **Measure (M):** point at an edge for its length (a circle: its diameter), or click two points for the
