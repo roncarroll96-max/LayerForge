@@ -141,11 +141,12 @@ test('in the 3D view: the window, the panel, and the Hole tool', async ({ app })
   await app.click('#addThreaded');
   const dlg = app.locator('dialog[open]');
   await dlg.getByLabel('Make').selectOption('jar');
-  await expect(dlg.getByLabel('Length', { exact: true })).toBeHidden();
-  await dlg.getByLabel('Height', { exact: true }).fill('5');
+  await expect(dlg.getByLabel(/^Length/)).toBeHidden();
+  await dlg.getByLabel(/^Height/).fill('5');
   await expect(dlg).toContainText('at least');
   await expect(dlg.getByRole('button', { name: 'Add' })).toBeDisabled();
   await dlg.getByLabel('Make').selectOption('bolt');
+  await expect(dlg.getByLabel(/^Length/)).toBeVisible();
   await dlg.getByRole('button', { name: 'Add' }).click();
   await expect(app.locator('body')).toContainText('Added M8 × 25 bolt');
   expect(await inPage(app, 'shapesNow')).toHaveLength(2);
